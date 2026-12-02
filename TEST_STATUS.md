@@ -140,8 +140,9 @@ cargo tauri dev
 ## 🚫 Bloqueios conhecidos (requerem ação do usuário/admin)
 
 1. **Windows App Control / Device Guard** - pode bloquear execução de binários de teste e instaladores não assinados
-   - O build `cargo build --release -p pgl-cli` já foi liberado (veja script `fix-windows-block.ps1`)
-   - Para `cargo test --workspace`, instalar MSI/NSIS e `cargo tauri build`, pode ser necessário executar `fix-windows-block.ps1` como administrador
+   - O build `cargo build --release -p pgl-cli` já foi liberado (veja script `fix-windows-block-full.ps1`)
+   - `cargo test --workspace`: pgl-fmt-pdf (5 testes) e pgl-fmt-patch (3 testes) passaram; pgl-fmt-text ainda bloqueado (erro 4551)
+   - Para MSI/NSIS e `cargo tauri build`, pode ser necessário executar `fix-windows-block-full.ps1` como administrador
    - `Add-MpPreference -ExclusionPath` falhou com "permissões insuficientes" (política organizacional)
 
 2. **pgl-engine e pgl-provider-embedded** - requerem C++ build tools (dlltool, CMake) para `llama-cpp-sys-2`
@@ -164,6 +165,7 @@ apps/desktop/src-tauri/tauri.conf.json
 apps/desktop/src-tauri/icons/icon.ico
 TEST_STATUS.md
 fix-windows-block.ps1
+fix-windows-block-full.ps1
 ```
 
 ---
@@ -173,6 +175,14 @@ fix-windows-block.ps1
 - **Código:** Todo compilando corretamente
 - **E2E Pipeline:** 6/6 passando (TXT, MD, HTML, EPUB, SRT, VTT)
 - **Build release CLI:** ✅ Sucesso (28m 54s) — PDF e OCR restaurados, binário gerado em `target\release\pgl-cli.exe` (12.3 MB)
-- **Testes de unidade:** Todos verdes nos crates que conseguem executar binários
-- **Bloqueio principal:** Windows App Control pode bloquear `cargo test --workspace`, MSI/NSIS e `cargo tauri build` — use `fix-windows-block.ps1` como administrador
-- **Repositório:** Commit `56b8ec1` pushado para `origin/main`
+- **Testes de unidade (cargo test --workspace):**
+  - ✅ pgl-domain: 33 testes
+  - ✅ pgl-app: 3 testes
+  - ✅ pgl-testkit: 8 testes
+  - ✅ pgl-fmt-core: 16 testes
+  - ✅ pgl-fmt-convert: 7 testes
+  - ✅ pgl-fmt-patch: 3 testes
+  - ✅ pgl-fmt-pdf: 5 testes (PDF e OCR funcionando!)
+  - ❌ pgl-fmt-text: bloqueado pelo App Control (erro 4551)
+- **Bloqueio principal:** Windows App Control ainda bloqueia alguns binários de teste específico (ex: pgl-fmt-text). Use `fix-windows-block-full.ps1` como administrador para mitigar.
+- **Repositório:** Commit `083f295` pushado para `origin/main`
