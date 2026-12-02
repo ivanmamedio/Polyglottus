@@ -19,5 +19,8 @@ dirs = "5"
 [dev-dependencies]
 insta = { workspace = true }
 
+[lints]
+workspace = true
+
 [lib]
 name = "pgl_secrets"

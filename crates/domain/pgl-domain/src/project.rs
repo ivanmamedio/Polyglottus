@@ -1,6 +1,6 @@
 //! Projeto - agrega jobs, configurações globais e metadados
 
-use super::{ExportOptions, FidelityReport, Job, JobConfig, Language, Unit};
+use super::{ExportOptions, FidelityReport, Job, JobConfig, Language};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;

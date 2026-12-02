@@ -25,6 +25,9 @@ insta = { workspace = true, features = ["json", "serde"] }
 default = []
 proptest = []
 
+[lints]
+workspace = true
+
 [lib]
 name = "pgl_domain"
 path = "src/lib.rs"

@@ -26,5 +26,8 @@ with-onnx = ["ort"]
 [dev-dependencies]
 insta = { workspace = true }
 
+[lints]
+workspace = true
+
 [lib]
 name = "pgl_ocr"

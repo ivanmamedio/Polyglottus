@@ -4,7 +4,7 @@
 #![warn(missing_docs)]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 
-use pgl_app::{TranslationProvider, ProviderError, Capabilities, TranslateRequest, TranslateResponse, ModelInfo, Language, TokenUsage, UnitTranslation};
+use pgl_app::{TranslationProvider, ProviderError, Capabilities, TranslateRequest, TranslateResponse, ModelInfo, Language, TokenUsage, UnitTranslation, prelude::PromptBuilder, prelude::PromptStyle};
 use pgl_domain::{Unit, UnitId, MarkedText, LangPair, Glossary, StyleGuide};
 use async_trait::async_trait;
 use reqwest::Client;
@@ -55,51 +55,6 @@ impl OllamaProvider {
     pub fn with_model(mut self, model: String) -> Self {
         self.default_model = model;
         self
-    }
-
-    fn build_prompt(&self, req: &TranslateRequest) -> String {
-        let mut parts = Vec::new();
-
-        parts.push(format!(
-            "You are a professional translator. Translate from {} to {}.",
-            req.lang_pair.source, req.lang_pair.target
-        ));
-
-        parts.push("Rules:".into());
-        parts.push("1. Preserve all markup placeholders exactly (e.g., ⟦1⟧...⟦/1⟧)".into());
-        parts.push("2. Maintain the same formatting, numbers, dates, and proper nouns.".into());
-        parts.push("3. Do not add explanations, only the translation.".into());
-
-        if let Some(glossary) = &req.glossary {
-            parts.push("\nGlossary (MUST follow):".into());
-            for entry in glossary.terms_sorted() {
-                if entry.do_not_translate {
-                    parts.push(format!("- '{}' → DO NOT TRANSLATE", entry.source_term));
-                } else {
-                    parts.push(format!("- '{}' → '{}'", entry.source_term, entry.target_term));
-                }
-            }
-        }
-
-        if let Some(style) = &req.style_guide {
-            parts.push("\nStyle Guide:".into());
-            parts.push(style.to_system_prompt());
-        }
-
-        if let Some(ctx) = &req.context {
-            parts.push(format!("\nContext: {}", ctx));
-        }
-
-        parts.push("\nSegments to translate:".into());
-        for (i, unit) in req.units.iter().enumerate() {
-            parts.push(format!("\n--- Segment {} ---", i + 1));
-            parts.push(format!("Type: {:?}", unit.kind));
-            parts.push(format!("Text: {}", unit.text.raw));
-        }
-
-        parts.push("\n\nReturn ONLY a JSON object with 'translations' array of objects with 'translated_text' and optional 'confidence' fields.".into());
-
-        parts.join("\n")
     }
 
     fn parse_response(&self, response: OllamaGenerateResponse, req: &TranslateRequest) -> Result<TranslateResponse, ProviderError> {
@@ -169,7 +124,10 @@ impl TranslationProvider for OllamaProvider {
     async fn translate(&self, req: TranslateRequest) -> Result<TranslateResponse, ProviderError> {
         let start = std::time::Instant::now();
         let model = req.model_id.as_deref().unwrap_or(&self.default_model);
-        let prompt = self.build_prompt(&req);
+        
+        // Usa o PromptBuilder compartilhado para estilo Ollama
+        let builder = PromptBuilder::new(req.clone(), PromptStyle::Ollama);
+        let prompt = builder.build_single();
 
         let request = OllamaGenerateRequest {
             model: model.to_string(),

@@ -49,6 +49,14 @@ impl SystemSecretStore {
     }
 
     fn entry(&self, key: &str) -> Result<Entry, SecretsError> {
+        // Validação básica do nome da chave para evitar injeção
+        if key.is_empty() || key.len() > 256 {
+            return Err(SecretsError::Backend("Invalid key name: must be 1-256 characters".into()));
+        }
+        // Permite apenas alfanuméricos, underscore, hyphen, dot
+        if !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.') {
+            return Err(SecretsError::Backend("Invalid key name: only alphanumeric, _, -, . allowed".into()));
+        }
         Entry::new(&self.service, key)
             .map_err(|e| SecretsError::Backend(e.to_string()))
     }

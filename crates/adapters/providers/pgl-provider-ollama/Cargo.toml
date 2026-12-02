@@ -20,5 +20,8 @@ tracing = { workspace = true }
 insta = { workspace = true }
 mockito = "1.2"
 
+[lints]
+workspace = true
+
 [lib]
 name = "pgl_provider_ollama"

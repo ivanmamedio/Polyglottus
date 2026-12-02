@@ -28,5 +28,8 @@ uuid = { workspace = true }
 insta = { workspace = true }
 tempfile = { workspace = true }
 
+[lints]
+workspace = true
+
 [lib]
 name = "pgl_fmt_text"

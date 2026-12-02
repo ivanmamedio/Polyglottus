@@ -620,6 +620,82 @@ impl SqliteRepository {
         Ok(row.map(|r| self.row_to_tm_entry_from_query(&r)))
     }
 
+    /// Batch lookup para evitar N+1 queries
+    async fn tm_lookup_batch(
+        &self,
+        source_texts: &[&str],
+        source_lang: &Language,
+        target_lang: &Language,
+        context: Option<&str>,
+    ) -> Result<Vec<Option<TranslationMemoryEntry>>, TranslationMemoryError> {
+        if source_texts.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let source_lang_str = source_lang.code().to_string();
+        let target_lang_str = target_lang.code().to_string();
+
+        // Constrói placeholders para a query IN
+        let placeholders: Vec<String> = (0..source_texts.len()).map(|i| format!("?{}", i + 1)).collect();
+        let placeholders_str = placeholders.join(", ");
+
+        let query = if let Some(ctx) = context {
+            format!(
+                "SELECT source_text, target_text, source_lang, target_lang, context, quality_score, usage_count, created_at, updated_at 
+                 FROM translation_memory 
+                 WHERE source_text IN ({}) AND source_lang = ?{} AND target_lang = ?{} AND context = ?{} 
+                 ORDER BY quality_score DESC, usage_count DESC",
+                placeholders_str,
+                source_texts.len() + 1,
+                source_texts.len() + 2,
+                source_texts.len() + 3
+            )
+        } else {
+            format!(
+                "SELECT source_text, target_text, source_lang, target_lang, context, quality_score, usage_count, created_at, updated_at 
+                 FROM translation_memory 
+                 WHERE source_text IN ({}) AND source_lang = ?{} AND target_lang = ?{} AND (context IS NULL OR context = '') 
+                 ORDER BY quality_score DESC, usage_count DESC",
+                placeholders_str,
+                source_texts.len() + 1,
+                source_texts.len() + 2
+            )
+        };
+
+        let mut query_builder = sqlx::query(&query);
+        
+        // Bind source texts
+        for text in source_texts {
+            query_builder = query_builder.bind(text);
+        }
+        
+        // Bind lang and context
+        query_builder = query_builder.bind(&source_lang_str).bind(&target_lang_str);
+        if let Some(ctx) = context {
+            query_builder = query_builder.bind(ctx);
+        }
+
+        let rows = query_builder
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| TranslationMemoryError::Storage(e.to_string()))?;
+
+        // Agrupa resultados por source_text (pega o melhor para cada)
+        use std::collections::HashMap;
+        let mut results_map: HashMap<String, TranslationMemoryEntry> = HashMap::new();
+        
+        for row in rows {
+            let entry = self.row_to_tm_entry_from_query(&row);
+            // Só mantém o primeiro (melhor quality_score) para cada source_text
+            results_map.entry(entry.source_text.clone()).or_insert(entry);
+        }
+
+        // Retorna na mesma ordem dos inputs
+        Ok(source_texts.iter()
+            .map(|text| results_map.remove(*text))
+            .collect())
+    }
+
     async fn tm_store(&self, entry: &TranslationMemoryEntry) -> Result<(), TranslationMemoryError> {
         let source_lang_str = entry.source_lang.code().to_string();
         let target_lang_str = entry.target_lang.code().to_string();
@@ -840,6 +916,16 @@ impl TranslationMemory for SqliteRepository {
         context: Option<&str>,
     ) -> Result<Option<TranslationMemoryEntry>, TranslationMemoryError> {
         self.tm_lookup(source_text, source_lang, target_lang, context).await
+    }
+
+    async fn lookup_batch(
+        &self,
+        source_texts: &[&str],
+        source_lang: &Language,
+        target_lang: &Language,
+        context: Option<&str>,
+    ) -> Result<Vec<Option<TranslationMemoryEntry>>, TranslationMemoryError> {
+        self.tm_lookup_batch(source_texts, source_lang, target_lang, context).await
     }
 
     async fn store(&self, entry: &TranslationMemoryEntry) -> Result<(), TranslationMemoryError> {

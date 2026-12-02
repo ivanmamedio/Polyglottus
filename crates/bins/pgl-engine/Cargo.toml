@@ -20,6 +20,9 @@ num_cpus = "1.16"
 [dev-dependencies]
 insta = { workspace = true }
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "pgl-engine"
 path = "src/main.rs"

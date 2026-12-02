@@ -18,6 +18,7 @@ use pgl_domain::unit::PlaceholderError;
 use uuid::Uuid;
 use serde::{Serialize, Deserialize};
 use parking_lot::Mutex;
+use async_trait::async_trait;
 
 /// Erros da camada de aplicação
 #[derive(Debug, thiserror::Error)]
@@ -89,6 +90,7 @@ pub mod prelude {
         ImportBook, PlanTranslation, ExecuteJob, ReviewUnit, ExportBook,
     };
     pub use crate::registry::FormatRegistry;
+    pub use crate::prompt::{PromptBuilder, PromptStyle};
     // pub use pgl_domain::prelude::*;
 }
 
@@ -128,7 +130,7 @@ pub enum FormatError {
 }
 
 /// Leitor de formato: extrai unidades de forma incremental (streaming)
-#[async_trait::async_trait]
+#[async_trait]
 pub trait FormatReader: Send + Sync + 'static {
     /// Identificador único do formato (ex: "epub", "docx")
     fn id(&self) -> FormatId;
@@ -209,7 +211,7 @@ impl Confidence {
 }
 
 /// Documento fonte aberto (produz unidades via streaming)
-#[async_trait::async_trait]
+#[async_trait]
 pub trait SourceDocument: Send + Sync + 'static {
     /// Iterator de unidades (streaming - não carrega tudo na memória)
     fn units(&mut self) -> Box<dyn Iterator<Item = Result<Unit, FormatError>> + '_>;
@@ -249,7 +251,7 @@ pub struct DocumentMetadata {
 }
 
 /// Escritor de formato: aplica traduções ao original (patch no lugar) ou regenera
-#[async_trait::async_trait]
+#[async_trait]
 pub trait FormatWriter: Send + Sync + 'static {
     fn id(&self) -> FormatId;
 
@@ -283,7 +285,7 @@ pub trait TranslationLookup: Send + Sync {
 }
 
 /// Provedor de tradução
-#[async_trait::async_trait]
+#[async_trait]
 pub trait TranslationProvider: Send + Sync + 'static {
     fn capabilities(&self) -> Capabilities;
 
@@ -337,7 +339,7 @@ pub struct ModelInfo {
 }
 
 /// Motor OCR
-#[async_trait::async_trait]
+#[async_trait]
 pub trait OcrEngine: Send + Sync + 'static {
     fn id(&self) -> &'static str;
     fn supported_languages(&self) -> &'static [Language];
@@ -383,7 +385,7 @@ pub enum OcrError {
 }
 
 /// Repositório de projetos (persistência)
-#[async_trait::async_trait]
+#[async_trait]
 pub trait ProjectRepository: Send + Sync + 'static {
     async fn save_project(&self, project: &Project) -> Result<(), StorageError>;
     async fn load_project(&self, id: &Uuid) -> Result<Option<Project>, StorageError>;
@@ -454,7 +456,7 @@ pub struct JobSummary {
 }
 
 /// Cofre de segredos (chaves de API)
-#[async_trait::async_trait]
+#[async_trait]
 pub trait SecretStore: Send + Sync + 'static {
     async fn get(&self, key: &str) -> Result<Option<String>, SecretsError>;
     async fn set(&self, key: &str, value: &str) -> Result<(), SecretsError>;
@@ -476,7 +478,7 @@ pub enum SecretsError {
 }
 
 /// Catálogo de modelos
-#[async_trait::async_trait]
+#[async_trait]
 pub trait ModelCatalog: Send + Sync + 'static {
     async fn detect_hardware(&self) -> Result<HardwareProfile, ModelsError>;
     async fn recommend_model(&self, profile: &HardwareProfile, lang_pair: &LangPair) -> Result<ModelRecommendation, ModelsError>;
@@ -490,7 +492,7 @@ pub trait ModelCatalog: Send + Sync + 'static {
 ///
 /// Armazena e consulta pares source/target já traduzidos para reaproveitamento
 /// em trabalhos futuros, evitando re-tradução de segmentos idênticos.
-#[async_trait::async_trait]
+#[async_trait]
 pub trait TranslationMemory: Send + Sync + 'static {
     /// Busca uma tradução na TM por texto fonte exato (com contexto opcional)
     async fn lookup(
@@ -500,6 +502,22 @@ pub trait TranslationMemory: Send + Sync + 'static {
         target_lang: &Language,
         context: Option<&str>,
     ) -> Result<Option<TranslationMemoryEntry>, TranslationMemoryError>;
+
+    /// Busca múltiplas traduções na TM em batch (otimizado para evitar N+1 queries)
+    /// Implementação padrão chama lookup individualmente; implementações concretas devem sobrescrever para otimizar.
+    async fn lookup_batch(
+        &self,
+        source_texts: &[&str],
+        source_lang: &Language,
+        target_lang: &Language,
+        context: Option<&str>,
+    ) -> Result<Vec<Option<TranslationMemoryEntry>>, TranslationMemoryError> {
+        let mut results = Vec::with_capacity(source_texts.len());
+        for text in source_texts {
+            results.push(self.lookup(text, source_lang, target_lang, context).await?);
+        }
+        Ok(results)
+    }
 
     /// Armazena uma nova entrada na TM (ou atualiza se já existir)
     async fn store(&self, entry: &TranslationMemoryEntry) -> Result<(), TranslationMemoryError>;
@@ -623,7 +641,7 @@ pub enum ModelsError {
 }
 
 /// Event sink para progresso, logs, etc.
-#[async_trait::async_trait]
+#[async_trait]
 pub trait EventSink: Send + Sync + 'static {
     async fn emit(&self, event: AppEvent);
 }
@@ -817,9 +835,17 @@ where
                 self.events.emit(AppEvent::JobStarted { job_id }).await;
 
                 // Loop de processamento em lotes
+                let mut batches_processed = 0usize;
+                const SAVE_JOB_EVERY_N_BATCHES: usize = 10;
+                
                 while job.can_resume() {
                     job.update_progress();
-                    self.repo.save_job(&job, &job.project_id).await?;
+                    batches_processed += 1;
+                    
+                    // Salva job periodicamente (a cada N batches) para reduzir I/O
+                    if batches_processed % SAVE_JOB_EVERY_N_BATCHES == 0 {
+                        self.repo.save_job(&job, &job.project_id).await?;
+                    }
                     self.events.emit(AppEvent::JobProgress { job_id, progress: job.progress.clone() }).await;
 
                     let batch = job.pending_units(job.config.batch_size);
@@ -835,24 +861,24 @@ where
                         .map(|u| (u.id, u.text.raw.clone()))
                         .collect();
 
+                    // Batch lookup na TM - uma única query para todas as unidades do batch
+                    let source_texts: Vec<&str> = unit_data.iter().map(|(_, t)| t.as_str()).collect();
+                    let tm_results = self.repo.lookup_batch(
+                        &source_texts,
+                        &lang_pair.source,
+                        &lang_pair.target,
+                        None,
+                    ).await.unwrap_or_else(|_| vec![None; source_texts.len()]);
+
                     // Separa unidades que têm match na TM das que precisam de tradução pelo provedor
                     let mut tm_hits: Vec<(UnitId, String)> = Vec::new();
                     let mut provider_unit_ids: Vec<UnitId> = Vec::new();
 
-                    for (unit_id, source_text) in &unit_data {
-                        let source_lang = &lang_pair.source;
-                        let target_lang = &lang_pair.target;
-                        let tm_match = self.repo.lookup(
-                            source_text,
-                            source_lang,
-                            target_lang,
-                            None,
-                        ).await.ok().flatten();
-
+                    for ((unit_id, _), tm_match) in unit_data.into_iter().zip(tm_results.into_iter()) {
                         if let Some(tm_entry) = tm_match {
-                            tm_hits.push((*unit_id, tm_entry.target_text.clone()));
+                            tm_hits.push((unit_id, tm_entry.target_text.clone()));
                         } else {
-                            provider_unit_ids.push(*unit_id);
+                            provider_unit_ids.push(unit_id);
                         }
                     }
 
@@ -950,25 +976,44 @@ where
                 }
 
                 // Verifica se completou
-                if job.units.values().all(|u| !matches!(u.state, UnitState::Pending)) {
-                    // Exporta
-                    // (implementar exportação aqui)
-                    job.complete(ExportReport {
-                        output_path: "".into(),
-                        format: OutputFormat::SameAsSource,
-                        units_processed: job.units.len(),
-                        units_with_warnings: job.units.values().filter(|u| u.state == UnitState::Flagged).count(),
-                        units_failed: job.units.values().filter(|u| u.state == UnitState::Failed).count(),
-                        output_size: 0,
-                        export_time_ms: 0,
-                        warnings: vec![],
-                    });
+                let has_pending = job.units.values().any(|u| matches!(u.state, UnitState::Pending));
+                let has_failed = job.units.values().any(|u| matches!(u.state, UnitState::Failed));
+                
+                if !has_pending {
+                    if has_failed {
+                        // Job tem unidades falhadas - marca como falhado
+                        let failed_count = job.units.values().filter(|u| matches!(u.state, UnitState::Failed)).count();
+                        job.fail(format!("{} unit(s) failed during translation", failed_count));
+                    } else {
+                        // Exporta - sucesso total
+                        // (implementar exportação aqui)
+                        job.complete(ExportReport {
+                            output_path: "".into(),
+                            format: OutputFormat::SameAsSource,
+                            units_processed: job.units.len(),
+                            units_with_warnings: job.units.values().filter(|u| u.state == UnitState::Flagged).count(),
+                            units_failed: 0,
+                            output_size: 0,
+                            export_time_ms: 0,
+                            warnings: vec![],
+                        });
+                    }
                 }
 
                 self.repo.save_job(&job, &job.project_id).await?;
+                let export_report = job.export_report.clone().unwrap_or_else(|| ExportReport {
+                    output_path: String::new(),
+                    format: OutputFormat::SameAsSource,
+                    units_processed: job.units.len(),
+                    units_with_warnings: job.units.values().filter(|u| u.state == UnitState::Flagged).count(),
+                    units_failed: job.units.values().filter(|u| u.state == UnitState::Failed).count(),
+                    output_size: 0,
+                    export_time_ms: 0,
+                    warnings: vec![],
+                });
                 self.events.emit(AppEvent::JobCompleted {
                     job_id,
-                    report: job.export_report.clone().unwrap(),
+                    report: export_report,
                 }).await;
 
                 Ok(())
@@ -1111,7 +1156,7 @@ impl<'a> TranslationLookup for JobTranslationLookup<'a> {
     fn get_section(&self, section: &SectionId) -> Vec<(UnitId, MarkedText)> {
         self.job.units.iter()
             .filter(|(_, u)| u.section == *section && u.translation.is_some())
-            .map(|(id, u)| (*id, u.translation.as_ref().unwrap().clone()))
+            .filter_map(|(id, u)| u.translation.as_ref().map(|t| (*id, t.clone())))
             .collect()
     }
 
@@ -1119,7 +1164,7 @@ impl<'a> TranslationLookup for JobTranslationLookup<'a> {
         self.job.units
             .iter()
             .filter(|(_, u)| u.translation.is_some())
-            .map(|(_, u)| (u.source_ref.clone(), u.translation.as_ref().unwrap().clone()))
+            .filter_map(|(_, u)| u.translation.as_ref().map(|t| (u.source_ref.clone(), t.clone())))
             .collect()
     }
 }

@@ -1,6 +1,6 @@
 //! Unidade de tradução - a unidade fundamental do domínio
 
-use super::{LangPair, MarkedText, SectionId, SourceRef, UnitId, UnitKind, UnitState};
+use super::{MarkedText, SectionId, SourceRef, UnitId, UnitKind, UnitState};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 

@@ -330,7 +330,7 @@ pub mod helpers {
 
     /// Event sink silencioso para testes
     struct TestEventSink;
-    #[async_trait::async_trait]
+    #[async_trait]
     impl pgl_app::EventSink for TestEventSink {
         async fn emit(&self, _: pgl_app::AppEvent) {}
     }

@@ -21,11 +21,12 @@ pub mod translation_memory;
 pub mod unit;
 
 use std::fmt;
-use std::hash::{Hash, Hasher};
+use std::hash::Hash;
 use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use blake3;
+use regex;
 
 /// Identificador único de unidade de tradução
 ///
@@ -164,10 +165,22 @@ pub struct LangPair {
 
 /// Código de idioma (BCP 47)
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Language(pub String);
+pub struct Language(String);
 
 impl Language {
+    /// Cria um novo Language validando o código BCP 47
     pub fn new(code: impl Into<String>) -> Self {
+        let code = code.into().to_lowercase();
+        // Validação básica BCP 47: 2-3 letras, opcionalmente seguido de - e 2-8 caracteres (região/escrita/variante)
+        let bcp47_regex = regex::Regex::new(r"^[a-z]{2,3}(-[a-z0-9]{2,8})*$").unwrap();
+        if !bcp47_regex.is_match(&code) {
+            tracing::warn!("Código de idioma '{}' pode não ser BCP 47 válido", code);
+        }
+        Self(code)
+    }
+
+    /// Cria um Language sem validação (para uso interno/testes)
+    pub fn new_unchecked(code: impl Into<String>) -> Self {
         Self(code.into().to_lowercase())
     }
 
@@ -303,7 +316,7 @@ pub enum OutputFormat {
     XLIFF,
     TMX,
     PO,
-    JSON_I18N,
+    JsonI18n,
 }
 
 impl OutputFormat {

@@ -39,7 +39,7 @@ impl AnyFormatReader {
     }
 }
 
-#[async_trait::async_trait]
+#[async_trait]
 impl FormatReader for AnyFormatReader {
     fn id(&self) -> FormatId {
         FormatId("any")
@@ -60,12 +60,28 @@ impl FormatReader for AnyFormatReader {
     }
 
     async fn open(&self, path: &std::path::Path) -> Result<Box<dyn SourceDocument + 'static>, FormatError> {
+        let mut last_error = None;
+        
         for reader in &self.readers {
-            if let Ok(doc) = reader.open(path).await {
-                return Ok(doc);
+            match reader.open(path).await {
+                Ok(doc) => return Ok(doc),
+                Err(e) => {
+                    // Só continua para o próximo reader se for erro de formato não suportado
+                    // Erros de IO, permissão, arquivo corrompido, etc. devem ser propagados
+                    match &e {
+                        FormatError::ParseError(_) | FormatError::ValidationError(_) | FormatError::FidelityError(_) => {
+                            last_error = Some(e);
+                        }
+                        _ => {
+                            // Erro real (IO, Zip, XML, etc.) - propaga imediatamente
+                            return Err(e);
+                        }
+                    }
+                }
             }
         }
-        Err(FormatError::ParseError("No reader could open the file".into()))
+        
+        Err(last_error.unwrap_or_else(|| FormatError::ParseError("No reader could open the file".into())))
     }
 }
 
@@ -88,9 +104,17 @@ async fn execute_translation(
     repo.save_job(&job, &job.project_id).await?;
 
     // Loop de processamento em lotes
+    let mut batches_processed = 0usize;
+    const SAVE_JOB_EVERY_N_BATCHES: usize = 10;
+    
     while job.can_resume() {
         job.update_progress();
-        repo.save_job(&job, &job.project_id).await?;
+        batches_processed += 1;
+        
+        // Salva job periodicamente (a cada N batches) para reduzir I/O
+        if batches_processed % SAVE_JOB_EVERY_N_BATCHES == 0 {
+            repo.save_job(&job, &job.project_id).await?;
+        }
         pb.set_position(job.progress.completed as u64);
 
         let batch = job.pending_units(job.config.batch_size);
@@ -155,17 +179,25 @@ async fn execute_translation(
     }
 
     // Verifica se completou
-    if job.progress.completed == job.progress.total {
-        job.complete(ExportReport {
-            output_path: String::new(),
-            format: OutputFormat::SameAsSource,
-            units_processed: job.progress.completed,
-            units_with_warnings: 0,
-            units_failed: job.progress.failed,
-            output_size: 0,
-            export_time_ms: 0,
-            warnings: vec![],
-        });
+    let has_pending = job.units.values().any(|u| matches!(u.state, UnitState::Pending));
+    let has_failed = job.units.values().any(|u| matches!(u.state, UnitState::Failed));
+    
+    if !has_pending {
+        if has_failed {
+            let failed_count = job.units.values().filter(|u| matches!(u.state, UnitState::Failed)).count();
+            job.fail(format!("{} unit(s) failed during translation", failed_count));
+        } else {
+            job.complete(ExportReport {
+                output_path: String::new(),
+                format: OutputFormat::SameAsSource,
+                units_processed: job.units.len(),
+                units_with_warnings: job.units.values().filter(|u| u.state == UnitState::Flagged).count(),
+                units_failed: 0,
+                output_size: 0,
+                export_time_ms: 0,
+                warnings: vec![],
+            });
+        }
         repo.save_job(&job, &job.project_id).await?;
     }
 
@@ -240,6 +272,10 @@ enum Commands {
         /// Chave de API
         #[arg(long, env = "OPENAI_API_KEY")]
         api_key: Option<String>,
+
+        /// Arquivo contendo a chave de API (alternativa mais segura que passar na linha de comando)
+        #[arg(long)]
+        api_key_file: Option<PathBuf>,
 
         /// Caminho do modelo local (para embedded)
         #[arg(long)]
@@ -450,7 +486,7 @@ async fn main() -> anyhow::Result<()> {
             }
         }
 
-        Commands::Translate { project, job, provider, model, url, api_key, model_path, target_lang, output_format, bilingual, batch_size, max_parallel } => {
+        Commands::Translate { project, job, provider, model, url, api_key, api_key_file, model_path, target_lang, output_format, bilingual, batch_size, max_parallel } => {
             let project_id = Uuid::parse_str(&project)?;
             let proj = repo.load_project(&project_id).await?
                 .ok_or_else(|| anyhow::anyhow!("Project not found"))?;
@@ -468,7 +504,22 @@ async fn main() -> anyhow::Result<()> {
             } else {
                 String::new()
             };
-            let api_key_final = api_key.unwrap_or(openai_key);
+            
+            // Lê chave de arquivo se especificado (mais seguro que linha de comando)
+            let api_key_from_file = if let Some(path) = &api_key_file {
+                Some(tokio::fs::read_to_string(path).await
+                    .map_err(|e| anyhow::anyhow!("Failed to read API key file: {}", e))?
+                    .trim()
+                    .to_string())
+            } else {
+                None
+            };
+            
+            // Prioridade: arquivo > linha de comando > secrets > vazio
+            let api_key_final = api_key_from_file
+                .or(api_key)
+                .or_else(|| if provider == "openai" { Some(openai_key) } else { None })
+                .unwrap_or_default();
 
             let translation_provider: Arc<dyn TranslationProvider> = match provider.as_str() {
                 "fake" => {
@@ -496,7 +547,8 @@ async fn main() -> anyhow::Result<()> {
             };
 
             // Configura job
-            let mut job = repo.load_job(&job_id).await?.unwrap();
+            let mut job = repo.load_job(&job_id).await?
+                .ok_or_else(|| anyhow::anyhow!("Job not found"))?;
             job.config.lang_pair = pgl_domain::LangPair {
                 source: job.config.lang_pair.source,
                 target: Language::new(target_lang),
@@ -529,7 +581,7 @@ async fn main() -> anyhow::Result<()> {
             let pb = ProgressBar::new(job.units.len() as u64);
             pb.set_style(ProgressStyle::default_bar()
                 .template("{spinner:.green} [{elapsed_precise}] [{bar:40.cyan/blue}] {pos}/{len} ({percent}%) ETA: {eta}")
-                .unwrap());
+                .expect("Invalid progress bar template"));
 
             let qa_checker: Arc<dyn pgl_domain::qa::QaChecking> = Arc::new(pgl_domain::QaChecker::new(Default::default()));
             execute_translation(translation_provider, qa_checker, repo.clone(), job_id, &pb).await?;
@@ -566,7 +618,7 @@ async fn main() -> anyhow::Result<()> {
                 .find(|w| w.id().0 == format!("{:?}", export_options.output_format).to_lowercase() || w.id() == FormatId("any"))
                 .ok_or_else(|| anyhow::anyhow!("No writer for format"))?;
 
-            let lookup = CliTranslationLookup::new(repo.clone(), job_id).await;
+            let lookup = CliTranslationLookup::new(repo.clone(), job_id).await?;
             let report = writer.write(&project.source_file, &lookup, &export_options, &output).await?;
             info!("Exported to: {} ({} bytes)", report.output_path, report.output_size);
         }
@@ -603,7 +655,7 @@ struct CliTranslationLookup {
 }
 
 impl CliTranslationLookup {
-    async fn new(repo: Arc<SqliteRepository>, job_id: Uuid) -> Self {
+    async fn new(repo: Arc<SqliteRepository>, job_id: Uuid) -> anyhow::Result<Self> {
         let all_states = [
             pgl_domain::UnitState::Pending,
             pgl_domain::UnitState::Translated,
@@ -612,9 +664,8 @@ impl CliTranslationLookup {
             pgl_domain::UnitState::Failed,
             pgl_domain::UnitState::Skipped,
         ];
-        let units = repo.load_units(&job_id, &all_states).await
-            .unwrap_or_default();
-        Self { units }
+        let units = repo.load_units(&job_id, &all_states).await?;
+        Ok(Self { units })
     }
 }
 
@@ -626,14 +677,14 @@ impl TranslationLookup for CliTranslationLookup {
     fn get_section(&self, _section: &SectionId) -> Vec<(UnitId, MarkedText)> {
         self.units.iter()
             .filter(|u| u.translation.is_some())
-            .map(|u| (u.id, u.translation.as_ref().unwrap().clone()))
+            .filter_map(|u| u.translation.as_ref().map(|t| (u.id, t.clone())))
             .collect()
     }
 
     fn all_with_refs(&self) -> Vec<(SourceRef, MarkedText)> {
         self.units.iter()
             .filter(|u| u.translation.is_some())
-            .map(|u| (u.source_ref.clone(), u.translation.as_ref().unwrap().clone()))
+            .filter_map(|u| u.translation.as_ref().map(|t| (u.source_ref.clone(), t.clone())))
             .collect()
     }
 }

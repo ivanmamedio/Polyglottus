@@ -1,9 +1,8 @@
 //! Segmentação de texto para tradução com contexto
 
-use super::{MarkedText, Unit, UnitId, UnitKind, SectionId, SourceRef, unit};
+use super::{MarkedText, Unit, UnitId, SectionId, unit};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use uuid::Uuid;
 
 /// Regras de segmentação
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -95,7 +94,6 @@ impl Segmenter {
         // Divide usando a primeira regra
         let rule = &self.rules[0];
         let mut segments = Vec::new();
-        let mut start = 0;
         let mut position = 0;
 
         // Regex simples para divisão (evita dependência pesada)
@@ -180,7 +178,7 @@ impl Segmenter {
             .collect()
     }
 
-    fn simple_split(&self, text: &str, pattern: &str) -> Vec<String> {
+    fn simple_split(&self, text: &str, _pattern: &str) -> Vec<String> {
         // Implementação simples sem regex pesada
         // Divide por . ! ? seguido de espaço ou fim de linha
         let mut result = Vec::new();

@@ -49,13 +49,22 @@ impl Job {
 
     /// Adiciona unidades ao job
     pub fn add_units(&mut self, units: Vec<Unit>) {
+        use std::collections::HashSet;
+        let mut new_sections = HashSet::new();
+        
         for mut unit in units {
             unit.job_id = self.id;
-            self.sections.push(unit.section);
+            new_sections.insert(unit.section);
             self.units.insert(unit.id, unit);
         }
+        
+        // Adiciona apenas seções novas
+        for section in new_sections {
+            if !self.sections.contains(&section) {
+                self.sections.push(section);
+            }
+        }
         self.sections.sort();
-        self.sections.dedup();
         self.update_progress();
     }
 
@@ -142,7 +151,6 @@ impl Job {
 
         let elapsed = self.started_at.map(|s| SystemTime::now().duration_since(s).unwrap_or_default());
 
-                eprintln!("DEBUG complete: units={}, completed={}", self.units.len(), self.units.values().filter(|u| u.is_translated()).count());
         self.progress = JobProgress {
             total,
             completed,

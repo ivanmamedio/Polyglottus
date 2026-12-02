@@ -4,7 +4,7 @@
 #![warn(missing_docs)]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 
-use pgl_app::{TranslationProvider, ProviderError, Capabilities, TranslateRequest, TranslateResponse, ModelInfo, Language, TokenUsage, UnitTranslation, QaWarning};
+use pgl_app::{TranslationProvider, ProviderError, Capabilities, TranslateRequest, TranslateResponse, ModelInfo, Language, TokenUsage, UnitTranslation, QaWarning, prelude::PromptBuilder, prelude::PromptStyle};
 use pgl_domain::{Unit, UnitId, MarkedText, LangPair, Glossary, StyleGuide};
 use async_trait::async_trait;
 use reqwest::Client;
@@ -92,24 +92,18 @@ impl OpenAICompatProvider {
     fn build_request(&self, req: &TranslateRequest) -> OpenAIRequest {
         let model = req.model_id.as_deref().unwrap_or(&self.default_model);
 
-        // Constrói mensagens
-        let mut messages = Vec::new();
+        // Usa o PromptBuilder compartilhado
+        let builder = PromptBuilder::new(req.clone(), PromptStyle::OpenAI);
+        let (system_prompt, user_prompt) = builder.build();
 
-        // System prompt com glossário e guia de estilo
-        let mut system_prompt = self.build_system_prompt(req);
-        if let Some(ctx) = &req.context {
-            system_prompt.push_str(&format!("\n\nContexto adicional: {}", ctx));
-        }
+        let mut messages = Vec::new();
         messages.push(ChatMessage {
             role: "system".into(),
             content: system_prompt,
         });
-
-        // User message com textos a traduzir
-        let user_content = self.build_user_prompt(req);
         messages.push(ChatMessage {
             role: "user".into(),
-            content: user_content,
+            content: user_prompt,
         });
 
         OpenAIRequest {
@@ -119,55 +113,6 @@ impl OpenAICompatProvider {
             max_tokens: req.max_tokens,
             stream: false,
         }
-    }
-
-    fn build_system_prompt(&self, req: &TranslateRequest) -> String {
-        let mut parts = Vec::new();
-
-        parts.push(format!(
-            "You are a professional translator. Translate from {} to {}.",
-            req.lang_pair.source, req.lang_pair.target
-        ));
-
-        parts.push("Rules:".into());
-        parts.push("1. Preserve all markup placeholders exactly (e.g., ⟦1⟧...⟦/1⟧)".into());
-        parts.push("2. Maintain the same formatting, numbers, dates, and proper nouns.".into());
-        parts.push("3. Do not add explanations, only the translation.".into());
-        parts.push("4. Match the tone and style of the original.".into());
-
-        if let Some(glossary) = &req.glossary {
-            parts.push("\nGlossary (MUST follow):".into());
-            for entry in glossary.terms_sorted() {
-                if entry.do_not_translate {
-                    parts.push(format!("- '{}' → DO NOT TRANSLATE (keep as '{}')", entry.source_term, entry.source_term));
-                } else {
-                    parts.push(format!("- '{}' → '{}'", entry.source_term, entry.target_term));
-                }
-            }
-        }
-
-        if let Some(style) = &req.style_guide {
-            parts.push("\nStyle Guide:".into());
-            parts.push(style.to_system_prompt());
-        }
-
-        parts.join("\n")
-    }
-
-    fn build_user_prompt(&self, req: &TranslateRequest) -> String {
-        let mut parts = Vec::new();
-
-        parts.push(format!("Translate the following {} segments:", req.units.len()));
-
-        for (i, unit) in req.units.iter().enumerate() {
-            parts.push(format!("\n--- Segment {} (ID: {}) ---", i + 1, unit.id));
-            parts.push(format!("Type: {:?}", unit.kind));
-            parts.push(format!("Text: {}", unit.text.raw));
-        }
-
-        parts.push("\n\nReturn JSON with translations array matching the segment order.".into());
-
-        parts.join("\n")
     }
 
     fn parse_response(&self, response: OpenAIResponse, req: &TranslateRequest) -> Result<TranslateResponse, ProviderError> {

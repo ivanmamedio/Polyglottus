@@ -2,8 +2,9 @@
 
 use super::{LangPair, MarkedText, QaSeverity, QaWarning, QaWarningCode, Unit};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::collections::HashSet;
-use uuid::Uuid;
+use regex;
 
 /// Verificador de QA
 pub struct QaChecker {

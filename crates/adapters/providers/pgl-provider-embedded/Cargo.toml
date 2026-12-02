@@ -19,5 +19,8 @@ num_cpus = "1.16"
 [dev-dependencies]
 insta = { workspace = true }
 
+[lints]
+workspace = true
+
 [lib]
 name = "pgl_provider_embedded"

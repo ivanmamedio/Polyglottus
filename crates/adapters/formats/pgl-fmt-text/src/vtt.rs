@@ -25,11 +25,8 @@ fn parse_vtt(content: &str) -> Result<Vec<VttCue>, FormatError> {
     // Skip WEBVTT header
     let content = content.strip_prefix("WEBVTT").unwrap_or(content).trim_start();
 
-    eprintln!("DEBUG parse_vtt: content = {:?}", content);
-
     // Split by double newline to get cue blocks
     let blocks: Vec<&str> = content.split("\n\n").collect();
-    eprintln!("DEBUG: blocks = {:?}", blocks);
 
     let time_regex = Regex::new(r"(?:(\S+)\n)?(\d{2}:\d{2}:\d{2}\.\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2}\.\d{3})(?:[ \t]+([^\n]+))?\n([\s\S]*)").unwrap();
 
@@ -38,30 +35,16 @@ fn parse_vtt(content: &str) -> Result<Vec<VttCue>, FormatError> {
             continue;
         }
         
-        eprintln!("DEBUG: processing block = {:?}", block);
-        
         if let Some(cap) = time_regex.captures(block) {
-            eprintln!("DEBUG: match found in block");
-            eprintln!("DEBUG: cap[0] = {:?}", cap.get(0).map(|m| m.as_str()));
-            eprintln!("DEBUG: cap[1] = {:?}", cap.get(1).map(|m| m.as_str()));
-            eprintln!("DEBUG: cap[2] = {:?}", cap.get(2).map(|m| m.as_str()));
-            eprintln!("DEBUG: cap[3] = {:?}", cap.get(3).map(|m| m.as_str()));
-            eprintln!("DEBUG: cap[4] = {:?}", cap.get(4).map(|m| m.as_str()));
-            eprintln!("DEBUG: cap[5] = {:?}", cap.get(5).map(|m| m.as_str()));
-            
             let identifier = cap.get(1).map(|m| m.as_str().to_string());
             let start = cap.get(2).unwrap().as_str().to_string();
             let end = cap.get(3).unwrap().as_str().to_string();
             let settings = cap.get(4).map(|m| m.as_str().to_string()).unwrap_or_default();
             let text = cap.get(5).unwrap().as_str().trim().to_string();
 
-            eprintln!("DEBUG: identifier={:?}, start={}, end={}, text={:?}", identifier, start, end, text);
-
             if !text.is_empty() {
                 cues.push(VttCue { identifier, start, end, settings, text });
             }
-        } else {
-            eprintln!("DEBUG: no match for block");
         }
     }
 
