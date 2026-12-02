@@ -34,15 +34,14 @@ try {
 
 Write-Host "`n=== 3. Adicionando exclusões do Windows Defender ===" -ForegroundColor Cyan
 $paths = @(
-    $targetDir,
-    $targetDir + '/debug',
-    $targetDir + '/release',
+    'C:/Users/carlo/Documents/Polyglottus/target',
+    'C:/Users/carlo/Documents/Polyglottus/target/debug',
+    'C:/Users/carlo/Documents/Polyglottus/target/release',
     'C:/Program Files/Rust stable GNU 1.100/bin/rustc.exe',
     'C:/Program Files/Rust stable GNU 1.100/bin/cargo.exe',
     'C:/msys64/mingw64/bin/dlltool.exe',
-    # Diretórios do Tauri
-    $projectDir + '/target/release/bundle',
-    $projectDir + '/target/debug/bundle',
+    'C:/Users/carlo/Documents/Polyglottus/target/release/bundle',
+    'C:/Users/carlo/Documents/Polyglottus/target/debug/bundle',
 )
 
 foreach ($path in $paths) {
@@ -79,9 +78,9 @@ if (Test-Path 'C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MS
 Write-Host "`n=== 6. Configurações específicas para cargo test ===" -ForegroundColor Cyan
 # Adicionar exclusão para binários de teste específicos
 $testBinaries = @(
-    $targetDir + '/debug/pgl-cli.exe',
-    $targetDir + '/debug/pgl_domain*.dll',
-    $targetDir + '/debug/pgl_app*.dll',
+    'C:/Users/carlo/Documents/Polyglottus/target/debug/pgl-cli.exe',
+    'C:/Users/carlo/Documents/Polyglottus/target/debug/pgl_domain*.dll',
+    'C:/Users/carlo/Documents/Polyglottus/target/debug/pgl_app*.dll',
 )
 
 foreach ($pattern in $testBinaries) {
@@ -98,8 +97,8 @@ foreach ($pattern in $testBinaries) {
 
 Write-Host "`n=== 7. Configurações específicas para MSI/NSIS ===" -ForegroundColor Cyan
 $msiPaths = @(
-    $targetDir + '/release/bundle/msi',
-    $targetDir + '/release/bundle/nsis',
+    'C:/Users/carlo/Documents/Polyglottus/target/release/bundle/msi',
+    'C:/Users/carlo/Documents/Polyglottus/target/release/bundle/nsis',
 )
 
 foreach ($msiPath in $msiPaths) {
@@ -117,9 +116,9 @@ foreach ($msiPath in $msiPaths) {
 
 Write-Host "`n=== 8. Configurações específicas para Tauri ===" -ForegroundColor Cyan
 $tauriPaths = @(
-    $projectDir + '/target/release/bundle',
-    $projectDir + '/target/debug/bundle',
-    $projectDir + '/src-tauri/target',
+    'C:/Users/carlo/Documents/Polyglottus/target/release/bundle',
+    'C:/Users/carlo/Documents/Polyglottus/target/debug/bundle',
+    'C:/Users/carlo/Documents/Polyglottus/src-tauri/target',
 )
 
 foreach ($tauriPath in $tauriPaths) {
