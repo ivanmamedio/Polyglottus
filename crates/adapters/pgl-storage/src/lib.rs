@@ -4,7 +4,7 @@
 #![warn(missing_docs)]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 
-use pgl_app::{ProjectRepository, StorageError, Project, Job, Unit, UnitId, UnitState, ProjectSummary, JobSummary, Glossary, ExportOptions};
+use pgl_app::{ProjectRepository, StorageError, Project, Job, Unit, UnitId, UnitState, ProjectSummary, JobSummary, Glossary, ExportOptions, TranslationMemoryEntry, TranslationMemoryError, TranslationMemory};
 use pgl_domain::{Language, SectionId, LangPair};
 use async_trait::async_trait;
 use sqlx::{SqlitePool, Row};
@@ -14,6 +14,8 @@ use uuid::Uuid;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::collections::HashMap;
 use tracing::{info, debug};
+use quick_xml::Reader;
+use quick_xml::events::Event;
 
 /// Repositório SQLite
 pub struct SqliteRepository {
@@ -577,6 +579,317 @@ impl SqliteRepository {
     async fn get_asset(&self, _id: &str) -> Result<Option<Vec<u8>>, StorageError> {
         Ok(None)
     }
+
+    // ========================================================================
+    // Translation Memory (TM) methods
+    // ========================================================================
+
+    async fn tm_lookup(
+        &self,
+        source_text: &str,
+        source_lang: &Language,
+        target_lang: &Language,
+        context: Option<&str>,
+    ) -> Result<Option<TranslationMemoryEntry>, TranslationMemoryError> {
+        let source_lang_str = source_lang.code().to_string();
+        let target_lang_str = target_lang.code().to_string();
+
+        let row = if let Some(ctx) = context {
+            sqlx::query(
+                "SELECT source_text, target_text, source_lang, target_lang, context, quality_score, usage_count, created_at, updated_at FROM translation_memory WHERE source_text = ?1 AND source_lang = ?2 AND target_lang = ?3 AND context = ?4 ORDER BY quality_score DESC, usage_count DESC LIMIT 1",
+            )
+            .bind(source_text)
+            .bind(&source_lang_str)
+            .bind(&target_lang_str)
+            .bind(ctx)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| TranslationMemoryError::Storage(e.to_string()))?
+        } else {
+            sqlx::query(
+                "SELECT source_text, target_text, source_lang, target_lang, context, quality_score, usage_count, created_at, updated_at FROM translation_memory WHERE source_text = ?1 AND source_lang = ?2 AND target_lang = ?3 AND (context IS NULL OR context = '') ORDER BY quality_score DESC, usage_count DESC LIMIT 1",
+            )
+            .bind(source_text)
+            .bind(&source_lang_str)
+            .bind(&target_lang_str)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| TranslationMemoryError::Storage(e.to_string()))?
+        };
+
+        Ok(row.map(|r| self.row_to_tm_entry_from_query(&r)))
+    }
+
+    async fn tm_store(&self, entry: &TranslationMemoryEntry) -> Result<(), TranslationMemoryError> {
+        let source_lang_str = entry.source_lang.code().to_string();
+        let target_lang_str = entry.target_lang.code().to_string();
+        let context_json = entry.context.as_deref().unwrap_or("");
+        let quality_score = entry.quality_score as f64;
+        let usage_count = entry.usage_count as i64;
+        let created_at = Self::system_time_to_i64(entry.created_at);
+        let updated_at = Self::system_time_to_i64(entry.updated_at);
+
+        // Tenta atualizar primeiro; se não existir, insere
+        let updated = sqlx::query(
+            "UPDATE translation_memory SET target_text = ?1, quality_score = ?2, usage_count = ?3, updated_at = ?4 WHERE source_text = ?5 AND source_lang = ?6 AND target_lang = ?7 AND (context IS NULL OR context = ?8)",
+        )
+        .bind(&entry.target_text)
+        .bind(quality_score)
+        .bind(usage_count)
+        .bind(updated_at)
+        .bind(&entry.source_text)
+        .bind(&source_lang_str)
+        .bind(&target_lang_str)
+        .bind(context_json)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| TranslationMemoryError::Storage(e.to_string()))?;
+
+        if updated.rows_affected() == 0 {
+            sqlx::query(
+                "INSERT INTO translation_memory (source_text, target_text, source_lang, target_lang, context, quality_score, usage_count, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )
+            .bind(&entry.source_text)
+            .bind(&entry.target_text)
+            .bind(&source_lang_str)
+            .bind(&target_lang_str)
+            .bind(context_json)
+            .bind(quality_score)
+            .bind(usage_count)
+            .bind(created_at)
+            .bind(updated_at)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| TranslationMemoryError::Storage(e.to_string()))?;
+        }
+
+        Ok(())
+    }
+
+    async fn tm_search(
+        &self,
+        query: &str,
+        source_lang: &Language,
+        target_lang: &Language,
+        limit: usize,
+    ) -> Result<Vec<TranslationMemoryEntry>, TranslationMemoryError> {
+        let source_lang_str = source_lang.code().to_string();
+        let target_lang_str = target_lang.code().to_string();
+        let like_pattern = format!("%{}%", query);
+
+        let rows = sqlx::query(
+            "SELECT source_text, target_text, source_lang, target_lang, context, quality_score, usage_count, created_at, updated_at FROM translation_memory WHERE source_text LIKE ?1 AND source_lang = ?2 AND target_lang = ?3 ORDER BY quality_score DESC, usage_count DESC LIMIT ?4",
+        )
+        .bind(&like_pattern)
+        .bind(&source_lang_str)
+        .bind(&target_lang_str)
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| TranslationMemoryError::Storage(e.to_string()))?;
+
+        Ok(rows.into_iter().map(|r| self.row_to_tm_entry_from_query(&r)).collect())
+    }
+
+    async fn tm_import_tmx(
+        &self,
+        tmx_content: &str,
+        source_lang: &Language,
+        target_lang: &Language,
+    ) -> Result<usize, TranslationMemoryError> {
+        let source_lang_str = source_lang.code().to_string();
+        let target_lang_str = target_lang.code().to_string();
+
+        let mut reader = Reader::from_str(tmx_content);
+        reader.trim_text(true);
+        let mut buf = Vec::new();
+
+        let mut current_source: Option<String> = None;
+        let mut current_target: Option<String> = None;
+        let mut current_lang: Option<String> = None;
+        let mut count: usize = 0;
+
+        loop {
+            match reader.read_event_into(&mut buf) {
+                Ok(Event::Start(ref e)) => {
+                    let name = e.name();
+                    let name_str = std::str::from_utf8(name.as_ref()).unwrap_or("");
+                    if name_str == "tuv" {
+                        for attr in e.attributes() {
+                            if let Ok(attr) = attr {
+                                let key = std::str::from_utf8(attr.key.as_ref()).unwrap_or("");
+                                if key == "xml:lang" {
+                                    current_lang = Some(std::str::from_utf8(attr.value.as_ref()).unwrap_or("").to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(Event::Text(e)) => {
+                    let text = e.unescape().unwrap_or_default();
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        match current_lang.as_deref() {
+                            Some(lang) if lang == source_lang_str => {
+                                current_source = Some(trimmed.to_string());
+                            }
+                            Some(lang) if lang == target_lang_str => {
+                                current_target = Some(trimmed.to_string());
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Ok(Event::End(ref e)) => {
+                    let name = e.name();
+                    let name_str = std::str::from_utf8(name.as_ref()).unwrap_or("");
+                    if name_str == "tu" {
+                        if let (Some(source), Some(target)) = (current_source.take(), current_target.take()) {
+                            let entry = TranslationMemoryEntry::new(
+                                source,
+                                target,
+                                source_lang.clone(),
+                                target_lang.clone(),
+                                None,
+                                1.0,
+                            );
+                            self.tm_store(&entry).await?;
+                            count += 1;
+                        }
+                        current_lang = None;
+                    }
+                }
+                Ok(Event::Eof) => break,
+                Err(_) => break,
+                _ => {}
+            }
+            buf.clear();
+        }
+
+        Ok(count)
+    }
+
+    async fn tm_export_tmx(
+        &self,
+        source_lang: &Language,
+        target_lang: &Language,
+    ) -> Result<String, TranslationMemoryError> {
+        let source_lang_str = source_lang.code().to_string();
+        let target_lang_str = target_lang.code().to_string();
+
+        let rows = sqlx::query(
+            "SELECT source_text, target_text, quality_score, usage_count FROM translation_memory WHERE source_lang = ?1 AND target_lang = ?2 ORDER BY quality_score DESC, usage_count DESC",
+        )
+        .bind(&source_lang_str)
+        .bind(&target_lang_str)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| TranslationMemoryError::Storage(e.to_string()))?;
+
+        let mut xml = String::new();
+        xml.push_str(r#"<?xml version="1.0" encoding="UTF-8"?>"#);
+        xml.push_str("\n<tmx version=\"1.4\">");
+        xml.push_str(&format!("\n  <header srclang=\"{}\" datatype=\"plaintext\"/>", source_lang_str));
+        xml.push_str("\n  <body>");
+
+        for row in rows {
+            let source_text: String = row.try_get("source_text").unwrap_or_default();
+            let target_text: String = row.try_get("target_text").unwrap_or_default();
+            xml.push_str("\n    <tu>");
+            xml.push_str(&format!(
+                "\n      <tuv xml:lang=\"{}\"><seg>{}</seg></tuv>",
+                escape_xml_attr(&source_lang_str),
+                escape_xml_text(&source_text)
+            ));
+            xml.push_str(&format!(
+                "\n      <tuv xml:lang=\"{}\"><seg>{}</seg></tuv>",
+                escape_xml_attr(&target_lang_str),
+                escape_xml_text(&target_text)
+            ));
+            xml.push_str("\n    </tu>");
+        }
+
+        xml.push_str("\n  </body>\n</tmx>");
+
+        Ok(xml)
+    }
+
+    fn row_to_tm_entry_from_query(&self, row: &sqlx::sqlite::SqliteRow) -> TranslationMemoryEntry {
+        let context: Option<String> = row.try_get("context").ok().flatten();
+        TranslationMemoryEntry {
+            source_text: row.get("source_text"),
+            target_text: row.get("target_text"),
+            source_lang: Language::new(row.get::<String, _>("source_lang")),
+            target_lang: Language::new(row.get::<String, _>("target_lang")),
+            context,
+            quality_score: row.get::<f64, _>("quality_score") as f32,
+            usage_count: row.get::<i64, _>("usage_count") as u32,
+            created_at: Self::i64_to_system_time(row.get("created_at")),
+            updated_at: Self::i64_to_system_time(row.get("updated_at")),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl TranslationMemory for SqliteRepository {
+    async fn lookup(
+        &self,
+        source_text: &str,
+        source_lang: &Language,
+        target_lang: &Language,
+        context: Option<&str>,
+    ) -> Result<Option<TranslationMemoryEntry>, TranslationMemoryError> {
+        self.tm_lookup(source_text, source_lang, target_lang, context).await
+    }
+
+    async fn store(&self, entry: &TranslationMemoryEntry) -> Result<(), TranslationMemoryError> {
+        self.tm_store(entry).await
+    }
+
+    async fn search(
+        &self,
+        query: &str,
+        source_lang: &Language,
+        target_lang: &Language,
+        limit: usize,
+    ) -> Result<Vec<TranslationMemoryEntry>, TranslationMemoryError> {
+        self.tm_search(query, source_lang, target_lang, limit).await
+    }
+
+    async fn import_tmx(
+        &self,
+        tmx_content: &str,
+        source_lang: &Language,
+        target_lang: &Language,
+    ) -> Result<usize, TranslationMemoryError> {
+        self.tm_import_tmx(tmx_content, source_lang, target_lang).await
+    }
+
+    async fn export_tmx(
+        &self,
+        source_lang: &Language,
+        target_lang: &Language,
+    ) -> Result<String, TranslationMemoryError> {
+        self.tm_export_tmx(source_lang, target_lang).await
+    }
+}
+
+/// Escapa texto para uso em conteúdo XML (entre tags)
+fn escape_xml_text(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Escapa texto para uso em atributo XML
+fn escape_xml_attr(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }
 
 #[async_trait]

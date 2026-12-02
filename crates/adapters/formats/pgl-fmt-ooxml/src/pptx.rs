@@ -9,8 +9,9 @@ use std::path::Path;
 use zip::ZipArchive;
 use std::io::{Cursor, Write};
 use tokio::fs;
-use quick_xml::events::Event;
+use quick_xml::events::{Event, BytesStart, BytesEnd, BytesText};
 use quick_xml::Reader;
+use quick_xml::Writer as XmlWriter;
 use std::collections::HashMap;
 use md5;
 use mime_guess;
@@ -145,9 +146,9 @@ pub async fn write_pptx(
 
     // Traduzir cada slide
     let mut slide_translations: HashMap<String, String> = HashMap::new();
-    for slide_name in &slide_files {
+    for (slide_idx, slide_name) in slide_files.iter().enumerate() {
         let slide_xml = read_zip_entry(&mut archive, slide_name)?;
-        let translated_xml = translate_pptx_slide_xml(&slide_xml, translations)?;
+        let translated_xml = translate_pptx_slide_xml(&slide_xml, slide_idx, translations)?;
         slide_translations.insert(slide_name.clone(), translated_xml);
     }
 
@@ -246,66 +247,88 @@ fn parse_pptx_slide_xml(xml: &str) -> Result<Vec<String>, FormatError> {
 /// Traduz PPTX slide XML aplicando traduções
 fn translate_pptx_slide_xml(
     xml: &str,
+    slide_idx: usize,
     translations: &dyn TranslationLookup,
 ) -> Result<String, FormatError> {
     // Coletar traduções indexadas por selector (slide[N]/text[M])
-    let mut text_list: Vec<String> = Vec::new();
+    let mut text_map: HashMap<usize, String> = HashMap::new();
     for (source_ref, translation) in translations.all_with_refs() {
         let sel = &source_ref.selector;
-        if sel.starts_with("slide[") && sel.contains("/text[") {
-            text_list.push(translation.raw.clone());
+        if sel.starts_with("slide[") {
+            // Formato: slide[N]/text[M]
+            let parts: Vec<&str> = sel.split('/').collect();
+            if parts.len() == 2 {
+                let s = parts[0]
+                    .strip_prefix("slide[")
+                    .and_then(|s| s.strip_suffix("]"))
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let t = parts[1]
+                    .strip_prefix("text[")
+                    .and_then(|s| s.strip_suffix("]"))
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(0);
+                if s == slide_idx {
+                    text_map.insert(t, translation.raw.clone());
+                }
+            }
         }
     }
 
-    if text_list.is_empty() {
+    if text_map.is_empty() {
         return Ok(xml.to_string());
     }
 
-    // Abordagem: usar quick_xml para percorrer o XML e substituir textos de a:t
-    // em ordem de aparição com as traduções disponíveis
-    let mut result = String::with_capacity(xml.len());
+    // Usa XmlWriter para produzir XML bem-formado, igual ao writer do DOCX
     let mut reader = Reader::from_str(xml);
-    reader.expand_empty_elements(true);
-    let mut buf = Vec::new();
-    let mut text_counter = 0usize;
+    reader.trim_text(true);
+    let mut writer = XmlWriter::new(Vec::new());
+
+    let mut text_idx = 0usize;
+    let mut in_a_t = false;
 
     loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(Event::Text(e)) => {
-                let text = std::str::from_utf8(e.as_ref()).unwrap_or("");
-                let trimmed = text.trim();
-                if !trimmed.is_empty() {
-                    if text_counter < text_list.len() {
-                        result.push_str(&text_list[text_counter]);
-                    } else {
-                        result.push_str(text);
-                    }
-                    text_counter += 1;
-                } else {
-                    result.push_str(text);
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => {
+                let tag_name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let tag_lower = tag_name.to_lowercase();
+
+                if tag_lower == "a:t" {
+                    in_a_t = true;
                 }
+
+                writer.write_event(Event::Start(e.clone()))?;
             }
-            Ok(Event::Start(e)) => {
-                let name = e.name();
-                let name_str = std::str::from_utf8(name.as_ref()).unwrap_or("");
-                result.push('<');
-                result.push_str(name_str);
-                result.push('>');
+            Ok(Event::Text(t)) => {
+                let text = t.unescape()?.to_string();
+                let mut new_text = text.clone();
+
+                if in_a_t {
+                    if let Some(translated) = text_map.get(&text_idx) {
+                        new_text = translated.clone();
+                    }
+                    text_idx += 1;
+                }
+
+                writer.write_event(Event::Text(BytesText::new(&new_text)))?;
             }
-            Ok(Event::End(e)) => {
-                let name = e.name();
-                let name_str = std::str::from_utf8(name.as_ref()).unwrap_or("");
-                result.push_str("</");
-                result.push_str(name_str);
-                result.push('>');
+            Ok(Event::End(ref e)) => {
+                let tag_name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let tag_lower = tag_name.to_lowercase();
+
+                if tag_lower == "a:t" {
+                    in_a_t = false;
+                }
+
+                writer.write_event(Event::End(e.clone()))?;
             }
             Ok(Event::Eof) => break,
-            Err(_) => break,
-            _ => {}
+            Ok(e) => writer.write_event(e)?,
+            Err(e) => return Err(FormatError::Xml(e)),
         }
-        buf.clear();
     }
 
+    let result = String::from_utf8(writer.into_inner()).map_err(|e| FormatError::Utf8(e))?;
     Ok(result)
 }
 

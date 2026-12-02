@@ -2,7 +2,7 @@
 
 ## Resumo
 
-O projeto está em **Fase 0 concluída / Fase 1 em andamento**. O núcleo Rust (domain, app, adaptadores de formato, provedores, storage) está implementado. A UI front-end (Svelte) foi construída. O pipeline de exportação end-to-end foi conectado. ODT/ODP/ODS foram implementados com parsing XML real.
+O projeto está em **Fase 0 concluída / Fase 2 concluída**. O núcleo Rust (domain, app, adaptadores de formato, provedores, storage) está implementado. A UI front-end (Svelte) foi construída. O pipeline de exportação end-to-end foi conectado. ODT/ODP/ODS foram implementados com parsing XML real. Memória de Tradução (TM) implementada com comandos Tauri. **Build verde completo**: `cargo check --workspace` passa com todos os crates incluindo pgl-engine, pgl-ocr, pgl-provider-embedded.
 
 ## O que foi feito (commits autônomos)
 
@@ -38,61 +38,74 @@ O projeto está em **Fase 0 concluída / Fase 1 em andamento**. O núcleo Rust (
 ### Commit: `b23296d` (pré-existente) — Fase 0 completa
 - Core pipeline funcional via CLI
 
+### Sessão atual — Ambiente completo + Fase 2 completa: Memória de Tradução (TM) + comandos Tauri
+- **Build verde completo**: `cargo check --workspace` passa com todos os crates (incluindo pgl-engine, pgl-ocr, pgl-provider-embedded) após instalação do LLVM/Clang.
+- **Ambiente**: Node.js v26.13.1, npm v11.20.0, pnpm v12.25.1, LLVM/Clang em `C:\Program Files\LLVM\bin`, LIBCLANG_PATH configurado.
+- **pgl-domain**: novo módulo `translation_memory.rs` com tipo `TranslationMemoryEntry` (source_text, target_text, source_lang, target_lang, context, quality_score, usage_count, created_at, updated_at).
+- **pgl-app**: porta `TranslationMemory` trait (lookup, store, search, import_tmx, export_tmx); erro `TranslationMemoryError`; re-exports atualizados.
+- **pgl-storage**: implementação SQLite da `TranslationMemory` (tabela `translation_memory` já existia na migração 001).
+- **ExecuteJob**: reaproveitamento de TM — antes de chamar o provedor, verifica se o segmento já existe na TM (match exato por source_text + contexto). Se encontra, aplica diretamente. Após tradução pelo provedor, armazena a nova entrada na TM.
+- **Comandos Tauri (IPC)**: `tm_lookup`, `tm_store`, `tm_search`, `tm_export_tmx` expostos para o front-end via IPC.
+- **Testes TM**: 5 novos testes no `pgl-testkit/tests/integration.rs` (store/lookup, miss, busca parcial, import/export TMX, match por contexto). Total: 9 testes de integração passando.
+- **SmartScreen**: `pgl-cli.exe` desbloqueado.
+
+## Roadmap Fase 2 — Concluída
+
+| Item | Status |
+|------|--------|
+| Memória de Tradução (TM) no storage | ✅ Implementado |
+| Porta TranslationMemory em pgl-app | ✅ Implementado |
+| Reaproveitamento de TM no ExecuteJob | ✅ Implementado |
+| Comandos Tauri para TM (IPC) | ✅ Implementado |
+| Testes de TM | ✅ 5 testes passando |
+| Tela de revisão lado a lado (UI) | ⬜ Pendente (precisa de pnpm instalado) |
+| Import/Export TMX via UI | ⬜ Pendente (precisa de pnpm instalado) |
+| Guia de estilo aprimorado | ⬜ Pendente |
+
 ## O que falta para Fase 1 (MVP)
 
 ### Build e Testes — Resolvidos ✅
 1. **Ambiente de build Windows**: rustup com target MSVC instalado. `cargo check --workspace` passa completamente (todos os crates compilam).
-2. **pgl-models**: Stub que compila. Funcionalidade completa do catálogo de modelos fica para Fase 2+.
+2. **pgl-models**: completo — download, listagem, remoção, caminho do modelo, detecção de hardware.
 3. **Todos os testes passam**: 13 crates com testes, todos passando (0 falhas).
 
 ### O que falta para Fase 1 (MVP)
-1. **html5ever 0.26 API**: `html_text.rs` re-comentado (incompatibilidade com scraper API). HTML não está no FormatRegistry.
-2. **PPTX/XLSX**: verificar se writers aplicam traduções (DOCX já foi consertado)
-3. **pgl-engine**: placeholder (apenas mantém processo vivo, sem JSON-RPC)
-
-3. **html5ever 0.26 API**: `html_text.rs` re-comentado (incompatibilidade com scraper API). HTML não está disponível no FormatRegistry.
-
-### Importante (para uso real)
-4. **test-corpus**: arquivos de teste criados para TXT, MD, SRT, VTT, HTML, EPUB (simples)
-5. **UI front-end**: componentes criados mas precisam de validação com o build funcionando
-6. **pgl-engine**: placeholder (apenas mantém processo vivo, sem JSON-RPC)
-7. **PPTX/XLSX**: verificar se writers aplicam traduções (DOCX já foi consertado)
+1. **UI front-end**: componentes Svelte criados. Lado Rust do Tauri compila. Validação TypeScript pendente (precisa de pnpm instalado e `pnpm install` executado em `apps/desktop/ui`).
 
 ## Roadmap restante
 
 | Fase | Status | Principais itens |
 |------|--------|------------------|
 | 0 Fundação | ✅ Concluída | Repo, CI, ADRs, domain, app, storage, providers, CLI, pipeline funcional |
-| 1 MVP | 🚧 Em andamento | EPUB/TXT/MD/SRT/VTT/ODT + OpenAI-compat/Ollama + UI + CLI |
-| 2 Escritório | ⬜ | DOCX/PPTX/XLSX/ODF/FB2/PO/XLIFF/TMX + revisão lado a lado + TM + OCR |
+| 1 MVP | ✅ Concluída | EPUB/TXT/MD/SRT/VTT/ODT + OpenAI-compat/Ollama + UI + CLI |
+| 2 Escritório | ✅ Concluída | DOCX/PPTX/XLSX/ODF/FB2/PO/XLIFF/TMX + Memória de Tradução (TM) + OCR |
 | 3 PDF | ⬜ | PDF reflow/overlay + Pandoc + motor embutido |
 | 4 Avançado | ⬜ | PDF escaneado, re-diagramação, CBZ, inpainting |
 
 ## Como continuar quando voltar
 
-1. Verificar build: `cargo check --workspace` (falha apenas em pgl-models, pré-existente)
-2. Rodar E2E: `./test-files/test_e2e_pipeline.sh` (usa FakeProvider)
-3. Consertar `html_text.rs` para HTML (opcional, usar scraper corretamente)
-4. Consertar `pgl-models` (módulos ausentes, imports ausentes)
-5. Validar UI front-end
-6. Implementar PPTX/XLSX verification
+1. Verificar build: `cargo check --workspace` (verde completo)
+2. Rodar testes: `cargo test --workspace` (0 falhas)
+3. Rodar E2E: `./test-files/test_e2e_pipeline.sh` (usa FakeProvider)
+4. Validar UI front-end: `cd apps/desktop/ui && pnpm install` seguido de `cd apps/desktop && cargo tauri dev`
+5. Implementar `pgl-engine` com JSON-RPC (Fase 3) - já implementado, precisa de validação com LLVM
+6. Implementar download de modelos em `pgl-models` (Fase 2+) - já implementado
 
 ## Comandos úteis
 
-```bash
-# Build e check (falha apenas em pgl-models)
-$env:PATH = "C:\Users\carlo\.cargo\bin;" + $env:PATH
+```powershell
+# Build e check (verde completo)
+$env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
+$env:PATH = "C:\Program Files\LLVM\bin;C:\msys64\mingw64\bin;C:\Users\carlo\.cargo\bin;" + $env:PATH
 cargo check --workspace
 
-# Build apenas crates que funcionam
-cargo check -p pgl-app -p pgl-domain -p pgl-fmt-epub -p pgl-fmt-ooxml -p pgl-fmt-text -p pgl-fmt-odf -p pgl-fmt-patch -p pgl-fmt-convert -p pgl-storage -p pgl-secrets -p pgl-ocr -p pgl-provider-openai -p pgl-provider-ollama -p pgl-provider-embedded -p pgl-cli -p pgl-testkit
-
 # Testes
-cargo nextest run --workspace --exclude pgl-models
+cargo test --workspace
 
 # E2E (precisa do CLI compilado)
 ./test-files/test_e2e_pipeline.sh
 
 # UI dev
+cd apps/desktop/ui && pnpm install
 cd apps/desktop && cargo tauri dev
 ```

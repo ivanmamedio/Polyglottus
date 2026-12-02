@@ -43,6 +43,9 @@ pub enum AppError {
     #[error("Models error: {0}")]
     Models(#[from] ModelsError),
 
+    #[error("Translation memory error: {0}")]
+    TranslationMemory(#[from] TranslationMemoryError),
+
     #[error("Project not found: {0}")]
     ProjectNotFound(Uuid),
 
@@ -74,7 +77,7 @@ pub use pgl_domain::{
     Job, JobConfig, JobProgress, JobState, LangPair, Language, MarkedText, OutputFormat,
     Project, QaResult, QaSeverity, QaWarning, QaWarningCode, SectionId,
     Segment, SegmentationRule, SourceRef, StyleGuide, TokenUsage, TranslateRequest,
-    TranslateResponse, Unit, UnitId, UnitKind, UnitState, UnitTranslation,
+    TranslateResponse, TranslationMemoryEntry, Unit, UnitId, UnitKind, UnitState, UnitTranslation,
 };
 
 /// Prelude conveniente
@@ -82,7 +85,7 @@ pub mod prelude {
     pub use crate::{
         AppError, FormatReader, FormatWriter, FormatError, ProviderError, OcrEngine,
         OcrError, ProjectRepository, StorageError, SecretStore, SecretsError,
-        TranslationProvider, ModelCatalog, ModelsError, EventSink,
+        TranslationProvider, ModelCatalog, TranslationMemory, ModelsError, EventSink,
         ImportBook, PlanTranslation, ExecuteJob, ReviewUnit, ExportBook,
     };
     pub use crate::registry::FormatRegistry;
@@ -483,6 +486,71 @@ pub trait ModelCatalog: Send + Sync + 'static {
     async fn get_model_path(&self, model_id: &str) -> Result<Option<std::path::PathBuf>, ModelsError>;
 }
 
+/// Porta de Memória de Tradução (Translation Memory - TM)
+///
+/// Armazena e consulta pares source/target já traduzidos para reaproveitamento
+/// em trabalhos futuros, evitando re-tradução de segmentos idênticos.
+#[async_trait::async_trait]
+pub trait TranslationMemory: Send + Sync + 'static {
+    /// Busca uma tradução na TM por texto fonte exato (com contexto opcional)
+    async fn lookup(
+        &self,
+        source_text: &str,
+        source_lang: &Language,
+        target_lang: &Language,
+        context: Option<&str>,
+    ) -> Result<Option<TranslationMemoryEntry>, TranslationMemoryError>;
+
+    /// Armazena uma nova entrada na TM (ou atualiza se já existir)
+    async fn store(&self, entry: &TranslationMemoryEntry) -> Result<(), TranslationMemoryError>;
+
+    /// Busca entradas parciais (contains) para sugestão ao tradutor
+    async fn search(
+        &self,
+        query: &str,
+        source_lang: &Language,
+        target_lang: &Language,
+        limit: usize,
+    ) -> Result<Vec<TranslationMemoryEntry>, TranslationMemoryError>;
+
+    /// Importa conteúdo TMX para a TM
+    async fn import_tmx(
+        &self,
+        tmx_content: &str,
+        source_lang: &Language,
+        target_lang: &Language,
+    ) -> Result<usize, TranslationMemoryError>;
+
+    /// Exporta toda a TM para formato TMX
+    async fn export_tmx(
+        &self,
+        source_lang: &Language,
+        target_lang: &Language,
+    ) -> Result<String, TranslationMemoryError>;
+}
+
+/// Erro da memória de tradução
+#[derive(Debug, thiserror::Error)]
+pub enum TranslationMemoryError {
+    #[error("TM entry not found: {0}")]
+    NotFound(String),
+
+    #[error("TM storage error: {0}")]
+    Storage(String),
+
+    #[error("TM import error: {0}")]
+    Import(String),
+
+    #[error("IO error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("UTF-8 error: {0}")]
+    Utf8(#[from] std::string::FromUtf8Error),
+
+    #[error("XML error: {0}")]
+    Xml(#[from] quick_xml::Error),
+}
+
 /// Perfil de hardware detectado
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct HardwareProfile {
@@ -528,6 +596,9 @@ pub struct ModelRecommendation {
 pub enum ModelsError {
     #[error("Model not found: {0}")]
     NotFound(String),
+
+    #[error("Constraint violation: {0}")]
+    Constraint(String),
 
     #[error("Download failed: {0}")]
     DownloadFailed(String),
@@ -713,7 +784,7 @@ where
 }
 
 /// Executa job de tradução
-pub struct ExecuteJob<Q: pgl_domain::qa::QaChecking, Repo: ProjectRepository, E: EventSink> {
+pub struct ExecuteJob<Q: pgl_domain::qa::QaChecking, Repo: ProjectRepository + TranslationMemory, E: EventSink> {
     provider: Arc<dyn TranslationProvider>,
     qa_checker: Arc<Q>,
     repo: Arc<Repo>,
@@ -723,7 +794,7 @@ pub struct ExecuteJob<Q: pgl_domain::qa::QaChecking, Repo: ProjectRepository, E:
 impl<Q, Repo, E> ExecuteJob<Q, Repo, E>
 where
     Q: pgl_domain::qa::QaChecking,
-    Repo: ProjectRepository,
+    Repo: ProjectRepository + TranslationMemory,
     E: EventSink,
 {
     pub fn new(provider: Arc<dyn TranslationProvider>, qa_checker: Arc<Q>, repo: Arc<Repo>, events: Arc<E>) -> Self {
@@ -754,60 +825,123 @@ where
                     let batch = job.pending_units(job.config.batch_size);
                     if batch.is_empty() { break; }
 
-                    // Collect unit IDs to avoid borrow conflicts
-                    let unit_ids: Vec<UnitId> = batch.iter().map(|u| u.id).collect();
-
-                    // Prepara requisição
-                    let req = TranslateRequest {
-                        units: batch.iter().map(|u| (*u).clone()).collect(),
-                        lang_pair: job.config.lang_pair.clone(),
-                        glossary: job.config.glossary.clone(),
-                        style_guide: job.config.style_guide.clone(),
-                        context: self.build_context(&job, &batch).await,
-                        model_id: Some(job.config.model_id.clone()),
-                        temperature: Some(job.config.temperature),
-                        max_tokens: Some(job.config.max_tokens),
-                    };
-
-                    // Tradução
-                    let response = match self.provider.translate(req).await {
-                        Ok(r) => r,
-                        Err(e) => {
-                            // Marca unidades como falhadas
-                            for unit_id in &unit_ids {
-                                if let Some(u) = job.unit_mut(unit_id) {
-                                    u.fail();
-                                }
-                            }
-                            self.repo.save_job(&job, &job.project_id).await?;
-                            return Err(AppError::Provider(e));
-                        }
-                    };
-
-                    // Aplica traduções e QA
                     let lang_pair = job.config.lang_pair.clone();
                     let glossary = job.config.glossary.clone();
                     let enable_qa = job.config.enable_qa;
-
                     let job_id = job.id;
-                    for trans in response.translations {
-                        if let Some(unit) = job.unit_mut(&trans.unit_id) {
-                            unit.apply_translation(trans.translated_text)?;
 
-                            // QA
+                    // Coletar dados das unidades (clonar para liberar o borrow imutável de job)
+                    let unit_data: Vec<(UnitId, String)> = batch.iter()
+                        .map(|u| (u.id, u.text.raw.clone()))
+                        .collect();
+
+                    // Separa unidades que têm match na TM das que precisam de tradução pelo provedor
+                    let mut tm_hits: Vec<(UnitId, String)> = Vec::new();
+                    let mut provider_unit_ids: Vec<UnitId> = Vec::new();
+
+                    for (unit_id, source_text) in &unit_data {
+                        let source_lang = &lang_pair.source;
+                        let target_lang = &lang_pair.target;
+                        let tm_match = self.repo.lookup(
+                            source_text,
+                            source_lang,
+                            target_lang,
+                            None,
+                        ).await.ok().flatten();
+
+                        if let Some(tm_entry) = tm_match {
+                            tm_hits.push((*unit_id, tm_entry.target_text.clone()));
+                        } else {
+                            provider_unit_ids.push(*unit_id);
+                        }
+                    }
+
+                    // Aplica traduções da TM diretamente
+                    for (unit_id, target_text) in &tm_hits {
+                        if let Some(u) = job.unit_mut(unit_id) {
+                            u.apply_translation(pgl_domain::MarkedText::new(target_text.clone()))?;
                             if enable_qa {
-                                let qa_result = self.qa_checker.check(unit, &lang_pair, glossary.as_ref());
+                                let qa_result = self.qa_checker.check(u, &lang_pair, glossary.as_ref());
                                 if !qa_result.passed {
                                     if qa_result.has_errors {
-                                        unit.fail();
+                                        u.fail();
                                     } else {
-                                        unit.flag(qa_result.warnings.clone());
+                                        u.flag(qa_result.warnings.clone());
                                     }
                                 }
                             }
+                            self.repo.save_unit(u, &job_id).await?;
+                            self.events.emit(AppEvent::UnitTranslated { job_id, unit_id: *unit_id }).await;
+                        }
+                    }
 
-                            self.repo.save_unit(unit, &job_id).await?;
-                            self.events.emit(AppEvent::UnitTranslated { job_id, unit_id: trans.unit_id }).await;
+                    // Se há unidades para traduzir pelo provedor, prepara a requisição
+                    if !provider_unit_ids.is_empty() {
+                        // Coletar as unidades completas para o provedor
+                        let provider_units: Vec<Unit> = provider_unit_ids.iter()
+                            .filter_map(|uid| job.units.get(uid).cloned())
+                            .collect();
+
+                        let req = TranslateRequest {
+                            units: provider_units.iter().map(|u| u.clone()).collect(),
+                            lang_pair: lang_pair.clone(),
+                            glossary: glossary.clone(),
+                            style_guide: job.config.style_guide.clone(),
+                            context: self.build_context(&job, &provider_units.iter().collect::<Vec<_>>()).await,
+                            model_id: Some(job.config.model_id.clone()),
+                            temperature: Some(job.config.temperature),
+                            max_tokens: Some(job.config.max_tokens),
+                        };
+
+                        // Tradução
+                        let response = match self.provider.translate(req).await {
+                            Ok(r) => r,
+                            Err(e) => {
+                                // Marca unidades como falhadas
+                                for unit_id in &provider_unit_ids {
+                                    if let Some(u) = job.unit_mut(unit_id) {
+                                        u.fail();
+                                    }
+                                }
+                                self.repo.save_job(&job, &job.project_id).await?;
+                                return Err(AppError::Provider(e));
+                            }
+                        };
+
+                        // Aplica traduções do provedor e armazena na TM
+                        for trans in response.translations {
+                            if let Some(unit) = job.unit_mut(&trans.unit_id) {
+                                unit.apply_translation(trans.translated_text.clone())?;
+
+                                // Busca o texto fonte da unidade para armazenar na TM
+                                let source_text = unit.text.raw.clone();
+
+                                // Armazena na TM para reaproveitamento futuro
+                                let tm_entry = TranslationMemoryEntry::new(
+                                    source_text,
+                                    trans.translated_text.raw.clone(),
+                                    lang_pair.source.clone(),
+                                    lang_pair.target.clone(),
+                                    None,
+                                    1.0,
+                                );
+                                self.repo.store(&tm_entry).await.ok();
+
+                                // QA
+                                if enable_qa {
+                                    let qa_result = self.qa_checker.check(unit, &lang_pair, glossary.as_ref());
+                                    if !qa_result.passed {
+                                        if qa_result.has_errors {
+                                            unit.fail();
+                                        } else {
+                                            unit.flag(qa_result.warnings.clone());
+                                        }
+                                    }
+                                }
+
+                                self.repo.save_unit(unit, &job_id).await?;
+                                self.events.emit(AppEvent::UnitTranslated { job_id, unit_id: trans.unit_id }).await;
+                            }
                         }
                     }
 
@@ -940,12 +1074,10 @@ impl<W: FormatWriter, Repo: ProjectRepository> ExportBook<W, Repo> {
             job.units.insert(unit.id, unit);
         }
 
-        // Extract format ID before borrowing job
-        let source_format_id = job.config.lang_pair.source.0.clone();
-
-        // Encontra writer apropriado
+        // Encontra writer apropriado usando o formato do arquivo source (do projeto)
+        let source_format = &project.source_format;
         let writer = self.writers.iter()
-            .find(|w| w.id().0 == source_format_id)
+            .find(|w| w.id().0 == source_format.as_str())
             .ok_or_else(|| AppError::UnsupportedFormat("No writer for format".into()))?;
 
         // Constrói lookup de traduções

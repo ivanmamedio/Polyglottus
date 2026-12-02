@@ -17,6 +17,7 @@ pub mod project;
 pub mod qa;
 pub mod segmentation;
 pub mod style_guide;
+pub mod translation_memory;
 pub mod unit;
 
 use std::fmt;
@@ -471,6 +472,7 @@ pub use project::Project;
 pub use qa::{QaChecker, QaConfig, QaResult};
 pub use segmentation::{Segment, SegmentationRule};
 pub use style_guide::StyleGuide;
+pub use translation_memory::TranslationMemoryEntry;
 pub use unit::{Unit};
 
 /// Prelude para imports convenientes

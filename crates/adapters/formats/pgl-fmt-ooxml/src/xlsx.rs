@@ -9,8 +9,9 @@ use std::path::Path;
 use zip::ZipArchive;
 use std::io::{Cursor, Write};
 use tokio::fs;
-use quick_xml::events::Event;
+use quick_xml::events::{Event, BytesStart, BytesEnd, BytesText};
 use quick_xml::Reader;
+use quick_xml::Writer as XmlWriter;
 use std::collections::HashMap;
 use md5;
 use mime_guess;
@@ -146,9 +147,9 @@ pub async fn write_xlsx(
 
     // Traduzir cada sheet
     let mut sheet_translations: HashMap<String, String> = HashMap::new();
-    for sheet_name in &sheet_files {
+    for (sheet_idx, sheet_name) in sheet_files.iter().enumerate() {
         let sheet_xml = read_zip_entry(&mut archive, sheet_name)?;
-        let translated_xml = translate_xlsx_sheet_xml(&sheet_xml, translations)?;
+        let translated_xml = translate_xlsx_sheet_xml(&sheet_xml, sheet_idx, translations)?;
         sheet_translations.insert(sheet_name.clone(), translated_xml);
     }
 
@@ -289,80 +290,89 @@ fn parse_xlsx_sheet_xml(xml: &str) -> Result<Vec<(String, String)>, FormatError>
 /// Traduz XLSX sheet XML aplicando traduções
 fn translate_xlsx_sheet_xml(
     xml: &str,
+    sheet_idx: usize,
     translations: &dyn TranslationLookup,
 ) -> Result<String, FormatError> {
     // Coletar traduções indexadas por selector (sheet[N]/cell[M]/coord)
-    let mut text_list: Vec<String> = Vec::new();
+    // Como cada sheet é um arquivo separado, usamos apenas o índice da célula dentro da sheet
+    let mut cell_map: HashMap<usize, String> = HashMap::new();
     for (source_ref, translation) in translations.all_with_refs() {
         let sel = &source_ref.selector;
-        if sel.starts_with("sheet[") && sel.contains("/cell[") {
-            text_list.push(translation.raw.clone());
+        if sel.starts_with("sheet[") {
+            // Formato: sheet[N]/cell[M]/coord
+            let parts: Vec<&str> = sel.split('/').collect();
+            if parts.len() == 3 {
+                let s = parts[0]
+                    .strip_prefix("sheet[")
+                    .and_then(|s| s.strip_suffix("]"))
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let c = parts[1]
+                    .strip_prefix("cell[")
+                    .and_then(|s| s.strip_suffix("]"))
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(0);
+                if s == sheet_idx {
+                    cell_map.insert(c, translation.raw.clone());
+                }
+            }
         }
     }
 
-    if text_list.is_empty() {
+    if cell_map.is_empty() {
         return Ok(xml.to_string());
     }
 
-    // Abordagem: usar quick_xml para percorrer o XML e substituir textos de <v>
-    // em ordem de aparição com as traduções disponíveis
-    let mut result = String::with_capacity(xml.len());
+    // Usa XmlWriter para produzir XML bem-formado, igual ao writer do DOCX
     let mut reader = Reader::from_str(xml);
-    reader.expand_empty_elements(true);
-    let mut buf = Vec::new();
-    let mut text_counter = 0usize;
+    reader.trim_text(true);
+    let mut writer = XmlWriter::new(Vec::new());
+
+    let mut cell_idx = 0usize;
     let mut in_v = false;
 
     loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) => {
-                let name = e.name();
-                let name_str = std::str::from_utf8(name.as_ref()).unwrap_or("");
-                result.push('<');
-                result.push_str(name_str);
-                for attr in e.attributes() {
-                    if let Ok(attr) = attr {
-                        result.push(' ');
-                        result.push_str(std::str::from_utf8(attr.key.as_ref()).unwrap_or(""));
-                        result.push_str("=\"");
-                        let val = std::str::from_utf8(attr.value.as_ref()).unwrap_or("").to_string();
-                        result.push_str(&val);
-                        result.push('"');
-                    }
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) => {
+                let tag_name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let tag_lower = tag_name.to_lowercase();
+
+                if tag_lower == "v" {
+                    in_v = true;
                 }
-                result.push('>');
+
+                writer.write_event(Event::Start(e.clone()))?;
             }
-            Ok(Event::End(e)) => {
-                let name = e.name();
-                let name_str = std::str::from_utf8(name.as_ref()).unwrap_or("");
-                if name_str == "v" {
-                    // Substituir texto da célula se houver tradução
-                    if text_counter < text_list.len() {
-                        result.push_str(&text_list[text_counter]);
-                        text_counter += 1;
-                    }
-                } else {
-                    result.push_str("</");
-                    result.push_str(name_str);
-                    result.push('>');
-                }
-                in_v = false;
-            }
-            Ok(Event::Text(e)) => {
-                let text = std::str::from_utf8(e.as_ref()).unwrap_or("");
+            Ok(Event::Text(t)) => {
+                let text = t.unescape()?.to_string();
+                let mut new_text = text.clone();
+
                 if in_v {
-                    // Pular texto original de <v>, será substituído na fechadura
-                } else {
-                    result.push_str(text);
+                    if let Some(translated) = cell_map.get(&cell_idx) {
+                        new_text = translated.clone();
+                    }
+                    cell_idx += 1;
                 }
+
+                writer.write_event(Event::Text(BytesText::new(&new_text)))?;
+            }
+            Ok(Event::End(ref e)) => {
+                let tag_name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let tag_lower = tag_name.to_lowercase();
+
+                if tag_lower == "v" {
+                    in_v = false;
+                }
+
+                writer.write_event(Event::End(e.clone()))?;
             }
             Ok(Event::Eof) => break,
-            Err(_) => break,
-            _ => {}
+            Ok(e) => writer.write_event(e)?,
+            Err(e) => return Err(FormatError::Xml(e)),
         }
-        buf.clear();
     }
 
+    let result = String::from_utf8(writer.into_inner()).map_err(|e| FormatError::Utf8(e))?;
     Ok(result)
 }
 

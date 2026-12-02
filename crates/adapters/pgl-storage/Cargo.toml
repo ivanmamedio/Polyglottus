@@ -19,6 +19,7 @@ uuid = { workspace = true }
 chrono = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
+quick-xml = { workspace = true, features = ["serialize"] }
 
 [dev-dependencies]
 insta = { workspace = true }
