@@ -13,8 +13,10 @@ use pgl_domain::{Language, UnitId, SectionId, MarkedText, JobState, SourceRef};
 use pgl_fmt_epub::{EpubReader, EpubWriter};
 use pgl_fmt_ooxml::{DocxReader, DocxWriter, PptxReader, PptxWriter, XlsxReader, XlsxWriter};
 use pgl_fmt_odf::{OdtReader, OdtWriter, OdpReader, OdpWriter, OdsReader, OdsWriter};
+use pgl_fmt_pdf::{PdfReflowReader, PdfOverlayWriter};
 use pgl_fmt_text::{TxtReader, TxtWriter, MdReader, MdWriter, SrtReader, SrtWriter, VttReader, VttWriter, HtmlTextReader, HtmlTextWriter, PoReader, PoWriter, XliffReader, XliffWriter, TmxReader, TmxWriter, JsonI18nReader, JsonI18nWriter};
 use pgl_fmt_convert::{ConverterRegistry, ConvertReader, ConvertWriter, ConverterType};
+use pgl_ocr::OcrEngineFactory;
 use pgl_provider_openai::OpenAICompatProvider;
 use pgl_provider_ollama::OllamaProvider;
 use pgl_testkit::FakeProvider;
@@ -391,6 +393,10 @@ async fn main() -> anyhow::Result<()> {
     fmt_registry.register_writer(Arc::new(TmxWriter::new()));
     fmt_registry.register_reader(Arc::new(JsonI18nReader::new()));
     fmt_registry.register_writer(Arc::new(JsonI18nWriter::new()));
+
+    // PDF
+    fmt_registry.register_reader(Arc::new(PdfReflowReader::new()));
+    fmt_registry.register_writer(Arc::new(PdfOverlayWriter::new()));
 
     // Conversores
     let converter_registry = ConverterRegistry::default();

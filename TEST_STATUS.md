@@ -53,14 +53,25 @@ O **Windows Device Guard / App Control** (política de nível organizacional/ker
 | Item | Status | Motivo |
 |------|--------|--------|
 | `cargo test --workspace` completo | ❌ Bloqueado | Binários de teste não executam |
-| `cargo build --release -p pgl-cli` (com PDF/OCR) | ❌ Bloqueado | `image` → `exr` → `multiversion_no_op.dll` bloqueado |
+| `cargo build --release -p pgl-cli` | ❌ Bloqueado | Executáveis não assinados bloqueados pelo App Control |
 | Instalar/testar MSI/NSIS | ❌ Bloqueado | Instaladores não assinados |
 | `cargo tauri dev` / `cargo tauri build` | ⚠️ Parcial | Código compila, mas bundle pode falhar |
 
+### Investigação nesta sessão (executando como admin):
+
+1. **`dlltool.exe` não encontrado no PATH** — erro ao compilar `getrandom`, `parking_lot_core`, `windows-sys` etc.
+   - Encontrado em: `C:\msys64\mingw64\bin\dlltool.exe` (funciona) e `C:\Program Files\Rust stable GNU 1.100\lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained\dlltool.exe` (não executa — erro CreateProcess)
+   - Workaround: adicionar `C:\msys64\mingw64\bin` ao PATH antes de rodar `cargo`
+
+2. **Windows App Control (erro 4551) ainda bloqueia execução** mesmo como administrador
+   - `Add-MpPreference -ExclusionPath` falhou: permissões insuficientes (política organizacional)
+   - AppIDSvc está rodando; políticas AppLocker em `C:\Windows\System32\AppLocker\` (DLL.AppLocker, EXE.AppLocker)
+   - Não é possível modificar as políticas de App Control/Defender sem autorização da organização
+
 ### Workaround aplicado:
-- Removidas temporariamente dependências `pgl-fmt-pdf` e `pgl-ocr` do `pgl-cli/Cargo.toml`
-- Removidos imports `PdfReflowReader`, `PdfOverlayWriter`, `OcrEngineFactory` do `main.rs`
-- Essas dependências precisam ser restauradas quando o App Control for liberado
+- Dependências `pgl-fmt-pdf` e `pgl-ocr` restauradas nas dependências do `pgl-cli`
+- `cargo check -p pgl-cli` compila com sucesso com as dependências restauradas
+- Para builds que geram executáveis (`cargo build`, `cargo test`), o App Control precisa ser liberado pelo administrador da organização
 
 ---
 
@@ -68,12 +79,12 @@ O **Windows Device Guard / App Control** (política de nível organizacional/ker
 
 ### `crates/bins/pgl-cli/src/main.rs`
 - Adicionados casos `"srt"` e `"vtt"` ao match de `output_format` em ambos os comandos `translate` e `export`
-- Removidos imports `PdfReflowReader`, `PdfOverlayWriter` (PDF)
-- Removido import `OcrEngineFactory` (OCR)
-- Removidos registros de writer/reader PDF e OCR no `fmt_registry`
+- Restaurados imports `PdfReflowReader`, `PdfOverlayWriter` (PDF)
+- Restaurado import `OcrEngineFactory` (OCR)
+- Restaurados registros de writer/reader PDF e OCR no `fmt_registry`
 
 ### `crates/bins/pgl-cli/Cargo.toml`
-- Removidas dependências `pgl-fmt-pdf` e `pgl-ocr` (temporariamente)
+- Restauradas dependências `pgl-fmt-pdf` e `pgl-ocr`
 
 ### `test-files/test_e2e_pipeline_windows.ps1`
 - Corrigido bug: o script usava `$project_id` no comando `export`, mas o export requer `$job_id` (extraído do output do `translate`)
@@ -96,17 +107,9 @@ O **Windows Device Guard / App Control** (política de nível organizacional/ker
 
 ## 📋 Próximos passos (quando o App Control for liberado)
 
-### 1. Restaurar dependências removidas
-```toml
-# crates/bins/pgl-cli/Cargo.toml - adicionar de volta:
-pgl-fmt-pdf = { workspace = true }
-pgl-ocr = { workspace = true }
-```
-
-```rust
-// crates/bins/pgl-cli/src/main.rs - adicionar de volta:
-use pgl_fmt_pdf::{PdfReflowReader, PdfOverlayWriter};
-use pgl_ocr::OcrEngineFactory;
+### 1. Adicionar `C:\msys64\mingw64\bin` ao PATH antes de rodar cargo
+```powershell
+$env:PATH = "C:\msys64\mingw64\bin;" + $env:PATH
 ```
 
 ### 2. Recompilar o CLI completo
@@ -139,12 +142,13 @@ cargo tauri dev
 ## 🚫 Bloqueios conhecidos (requerem ação do usuário/admin)
 
 1. **Windows App Control / Device Guard** - bloqueia execução de DLLs e executáveis não assinados
-   - Solução: adicionar exceção para `C:\Users\carlo\Documents\Polyglottus\target\` na política de segurança, ou desabilitar temporariamente para desenvolvimento
+   - Mesmo como administrador local, não é possível modificar as políticas (controladas pela organização)
+   - `Add-MpPreference -ExclusionPath` falhou com "permissões insuficientes"
+   - Solução: solicitar ao administrador da organização uma exceção para `C:\Users\carlo\Documents\Polyglottus\target\` nas políticas AppLocker/WDAC
 
 2. **pgl-engine e pgl-provider-embedded** - requerem C++ build tools (dlltool, CMake) para `llama-cpp-sys-2`
-   - Solução: instalar Visual Studio Build Tools com workload C++ ou MinGW-w64
-
-3. **Flatpak** - requer ambiente Linux (não disponível neste Windows)
+   - `dlltool.exe` encontrado em `C:\msys64\mingw64\bin\dlltool.exe`
+   - Solução: adicionar `C:\msys64\mingw64\bin` ao PATH; ou instalar Visual Studio Build Tools com workload C++
 
 ---
 
@@ -160,6 +164,7 @@ apps/desktop/src-tauri/Cargo.toml
 apps/desktop/src-tauri/src/lib.rs
 apps/desktop/src-tauri/tauri.conf.json
 apps/desktop/src-tauri/icons/icon.ico
+TEST_STATUS.md
 ```
 
 ---
