@@ -33,18 +33,8 @@ try {
 }
 
 Write-Host "`n=== 3. Adicionando exclusões do Windows Defender ===" -ForegroundColor Cyan
-$paths = @(
-    'C:/Users/carlo/Documents/Polyglottus/target',
-    'C:/Users/carlo/Documents/Polyglottus/target/debug',
-    'C:/Users/carlo/Documents/Polyglottus/target/release',
-    'C:/Program Files/Rust stable GNU 1.100/bin/rustc.exe',
-    'C:/Program Files/Rust stable GNU 1.100/bin/cargo.exe',
-    'C:/msys64/mingw64/bin/dlltool.exe',
-    'C:/Users/carlo/Documents/Polyglottus/target/release/bundle',
-    'C:/Users/carlo/Documents/Polyglottus/target/debug/bundle',
-)
 
-foreach ($path in $paths) {
+function Add-Exclusion($path) {
     try {
         Add-MpPreference -ExclusionPath $path -ErrorAction Stop
         Write-Host ("OK: Exclusão adicionada para " + $path) -ForegroundColor Green
@@ -52,6 +42,15 @@ foreach ($path in $paths) {
         Write-Warning ("Falha ao adicionar exclusão para " + $path + ": " + $_)
     }
 }
+
+Add-Exclusion $targetDir
+Add-Exclusion ($targetDir + '/debug')
+Add-Exclusion ($targetDir + '/release')
+Add-Exclusion 'C:/Program Files/Rust stable GNU 1.100/bin/rustc.exe'
+Add-Exclusion 'C:/Program Files/Rust stable GNU 1.100/bin/cargo.exe'
+Add-Exclusion 'C:/msys64/mingw64/bin/dlltool.exe'
+Add-Exclusion ($projectDir + '/target/release/bundle')
+Add-Exclusion ($projectDir + '/target/debug/bundle')
 
 Write-Host "`n=== 4. Desabilitando SmartScreen (registro) ===" -ForegroundColor Cyan
 try {
@@ -76,14 +75,8 @@ if (Test-Path 'C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MS
 }
 
 Write-Host "`n=== 6. Configurações específicas para cargo test ===" -ForegroundColor Cyan
-# Adicionar exclusão para binários de teste específicos
-$testBinaries = @(
-    'C:/Users/carlo/Documents/Polyglottus/target/debug/pgl-cli.exe',
-    'C:/Users/carlo/Documents/Polyglottus/target/debug/pgl_domain*.dll',
-    'C:/Users/carlo/Documents/Polyglottus/target/debug/pgl_app*.dll',
-)
 
-foreach ($pattern in $testBinaries) {
+function Add-TestExclusion($pattern) {
     $files = Get-ChildItem -Path $pattern -ErrorAction SilentlyContinue
     foreach ($file in $files) {
         try {
@@ -95,48 +88,49 @@ foreach ($pattern in $testBinaries) {
     }
 }
 
-Write-Host "`n=== 7. Configurações específicas para MSI/NSIS ===" -ForegroundColor Cyan
-$msiPaths = @(
-    'C:/Users/carlo/Documents/Polyglottus/target/release/bundle/msi',
-    'C:/Users/carlo/Documents/Polyglottus/target/release/bundle/nsis',
-)
+Add-TestExclusion ($targetDir + '/debug/pgl-cli.exe')
+Add-TestExclusion ($targetDir + '/debug/pgl_domain*.dll')
+Add-TestExclusion ($targetDir + '/debug/pgl_app*.dll')
 
-foreach ($msiPath in $msiPaths) {
-    if (Test-Path $msiPath) {
+Write-Host "`n=== 7. Configurações específicas para MSI/NSIS ===" -ForegroundColor Cyan
+
+function Add-MsiExclusion($path) {
+    if (Test-Path $path) {
         try {
-            Add-MpPreference -ExclusionPath $msiPath -ErrorAction Stop
-            Write-Host ("OK: Exclusão de instalador adicionada para " + $msiPath) -ForegroundColor Green
+            Add-MpPreference -ExclusionPath $path -ErrorAction Stop
+            Write-Host ("OK: Exclusão de instalador adicionada para " + $path) -ForegroundColor Green
         } catch {
-            Write-Warning ("Falha ao adicionar exclusão de instalador para " + $msiPath + ": " + $_)
+            Write-Warning ("Falha ao adicionar exclusão de instalador para " + $path + ": " + $_)
         }
     } else {
-        Write-Host ("Diretório não existe ainda (será criado pelo build): " + $msiPath) -ForegroundColor Yellow
+        Write-Host ("Diretório não existe ainda (será criado pelo build): " + $path) -ForegroundColor Yellow
     }
 }
+
+Add-MsiExclusion ($targetDir + '/release/bundle/msi')
+Add-MsiExclusion ($targetDir + '/release/bundle/nsis')
 
 Write-Host "`n=== 8. Configurações específicas para Tauri ===" -ForegroundColor Cyan
-$tauriPaths = @(
-    'C:/Users/carlo/Documents/Polyglottus/target/release/bundle',
-    'C:/Users/carlo/Documents/Polyglottus/target/debug/bundle',
-    'C:/Users/carlo/Documents/Polyglottus/src-tauri/target',
-)
 
-foreach ($tauriPath in $tauriPaths) {
-    if (Test-Path $tauriPath) {
+function Add-TauriExclusion($path) {
+    if (Test-Path $path) {
         try {
-            Add-MpPreference -ExclusionPath $tauriPath -ErrorAction Stop
-            Write-Host ("OK: Exclusão do Tauri adicionada para " + $tauriPath) -ForegroundColor Green
+            Add-MpPreference -ExclusionPath $path -ErrorAction Stop
+            Write-Host ("OK: Exclusão do Tauri adicionada para " + $path) -ForegroundColor Green
         } catch {
-            Write-Warning ("Falha ao adicionar exclusão do Tauri para " + $tauriPath + ": " + $_)
+            Write-Warning ("Falha ao adicionar exclusão do Tauri para " + $path + ": " + $_)
         }
     } else {
-        Write-Host ("Diretório do Tauri não existe ainda: " + $tauriPath) -ForegroundColor Yellow
+        Write-Host ("Diretório do Tauri não existe ainda: " + $path) -ForegroundColor Yellow
     }
 }
+
+Add-TauriExclusion ($projectDir + '/target/release/bundle')
+Add-TauriExclusion ($projectDir + '/target/debug/bundle')
+Add-TauriExclusion ($projectDir + '/src-tauri/target')
 
 Write-Host "`n=== 9. Tentando desabilitar validação de assinatura de driver (se aplicável) ===" -ForegroundColor Cyan
 try {
-    # Desabilitar Driver Signature Enforcement (pode precisar de reinicialização)
     bcdedit /set testsigning on 2>&1 | Out-Null
     Write-Host "OK: Test signing habilitado (pode precisar reiniciar)" -ForegroundColor Green
 } catch {
