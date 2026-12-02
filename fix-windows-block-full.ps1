@@ -13,8 +13,8 @@ if (-not $isAdmin) {
 }
 Write-Host "OK: Executando como Administrador" -ForegroundColor Green
 
-$projectDir = 'C:\Users\carlo\Documents\Polyglottus'
-$targetDir = $projectDir + '\target'
+$projectDir = 'C:/Users/carlo/Documents/Polyglottus'
+$targetDir = $projectDir + '/target'
 
 Write-Host "`n=== 1. Parando serviço AppIDSvc (Identidade do Aplicativo) ===" -ForegroundColor Cyan
 try {
@@ -35,14 +35,14 @@ try {
 Write-Host "`n=== 3. Adicionando exclusões do Windows Defender ===" -ForegroundColor Cyan
 $paths = @(
     $targetDir,
-    $targetDir + '\debug',
-    $targetDir + '\release',
-    'C:\Program Files\Rust stable GNU 1.100\bin\rustc.exe',
-    'C:\Program Files\Rust stable GNU 1.100\bin\cargo.exe',
-    'C:\msys64\mingw64\bin\dlltool.exe',
+    $targetDir + '/debug',
+    $targetDir + '/release',
+    'C:/Program Files/Rust stable GNU 1.100/bin/rustc.exe',
+    'C:/Program Files/Rust stable GNU 1.100/bin/cargo.exe',
+    'C:/msys64/mingw64/bin/dlltool.exe',
     # Diretórios do Tauri
-    $projectDir + '\target\release\bundle',
-    $projectDir + '\target\debug\bundle',
+    $projectDir + '/target/release/bundle',
+    $projectDir + '/target/debug/bundle',
 )
 
 foreach ($path in $paths) {
@@ -64,13 +64,13 @@ try {
 }
 
 Write-Host "`n=== 5. Verificando ferramentas de build ===" -ForegroundColor Cyan
-if (Test-Path 'C:\msys64\mingw64\bin\dlltool.exe') {
-    Write-Host "OK: dlltool encontrado em C:\msys64\mingw64\bin\dlltool.exe" -ForegroundColor Green
+if (Test-Path 'C:/msys64/mingw64/bin/dlltool.exe') {
+    Write-Host "OK: dlltool encontrado em C:/msys64/mingw64/bin/dlltool.exe" -ForegroundColor Green
 } else {
-    Write-Warning "dlltool.exe não encontrado em C:\msys64\mingw64\bin\"
+    Write-Warning "dlltool.exe não encontrado em C:/msys64/mingw64/bin/"
 }
 
-if (Test-Path 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\*\bin\Hostx64\x64\cl.exe') {
+if (Test-Path 'C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/*/bin/Hostx64/x64/cl.exe') {
     Write-Host "OK: cl.exe (MSVC) encontrado" -ForegroundColor Green
 } else {
     Write-Warning "cl.exe (MSVC) não encontrado - pode afetar pgl-engine e pgl-provider-embedded"
@@ -79,9 +79,9 @@ if (Test-Path 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MS
 Write-Host "`n=== 6. Configurações específicas para cargo test ===" -ForegroundColor Cyan
 # Adicionar exclusão para binários de teste específicos
 $testBinaries = @(
-    $targetDir + '\debug\pgl-cli.exe',
-    $targetDir + '\debug\pgl_domain*.dll',
-    $targetDir + '\debug\pgl_app*.dll',
+    $targetDir + '/debug/pgl-cli.exe',
+    $targetDir + '/debug/pgl_domain*.dll',
+    $targetDir + '/debug/pgl_app*.dll',
 )
 
 foreach ($pattern in $testBinaries) {
@@ -98,8 +98,8 @@ foreach ($pattern in $testBinaries) {
 
 Write-Host "`n=== 7. Configurações específicas para MSI/NSIS ===" -ForegroundColor Cyan
 $msiPaths = @(
-    $targetDir + '\release\bundle\msi',
-    $targetDir + '\release\bundle\nsis',
+    $targetDir + '/release/bundle/msi',
+    $targetDir + '/release/bundle/nsis',
 )
 
 foreach ($msiPath in $msiPaths) {
@@ -117,9 +117,9 @@ foreach ($msiPath in $msiPaths) {
 
 Write-Host "`n=== 8. Configurações específicas para Tauri ===" -ForegroundColor Cyan
 $tauriPaths = @(
-    $projectDir + '\target\release\bundle',
-    $projectDir + '\target\debug\bundle',
-    $projectDir + '\src-tauri\target',
+    $projectDir + '/target/release/bundle',
+    $projectDir + '/target/debug/bundle',
+    $projectDir + '/src-tauri/target',
 )
 
 foreach ($tauriPath in $tauriPaths) {
@@ -147,7 +147,7 @@ try {
 Write-Host "`n=== Correção concluída ===" -ForegroundColor Cyan
 Write-Host "" -ForegroundColor Cyan
 Write-Host "Próximos comandos:" -ForegroundColor Green
-Write-Host '  $env:PATH = "C:\msys64\mingw64\bin;" + $env:PATH' -ForegroundColor Yellow
+Write-Host '  $env:PATH = "C:/msys64/mingw64/bin;" + $env:PATH' -ForegroundColor Yellow
 Write-Host "  cargo test --workspace --exclude pgl-engine --exclude pgl-provider-embedded --exclude pgl-cli" -ForegroundColor Yellow
 Write-Host "  cargo build --release -p pgl-cli" -ForegroundColor Yellow
 Write-Host "  cargo tauri dev" -ForegroundColor Yellow
