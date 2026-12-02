@@ -189,6 +189,50 @@ Contribuições são bem-vindas! Leia [CONTRIBUTING.md](CONTRIBUTING.md) para:
 
 ---
 
+## ⚠️ Windows / App Control / Code Signing
+
+O Windows pode bloquear a execução de binários não assinados gerados por `cargo build` devido ao **WDAC** (Windows Defender Application Control / Device Guard), política de nível kernel (erro 4551).
+
+### Desenvolvimento local
+
+```powershell
+# Código compila normalmente (apenas verifica, não gera executável)
+cargo check --workspace
+
+# Build gera o binário, mas a execução pode ser bloqueada no Windows
+cargo build --release -p pgl-cli
+
+# Se o Windows bloquear a execução, veja abaixo
+```
+
+### Por que o Windows bloqueia?
+
+O WDAC permite apenas executáveis **assinados por uma Certificate Authority (CA) confiável** (DigiCert, Sectigo, GlobalSign, etc.). Certificados auto-assinados (self-signed) **não funcionam** para contornar esse bloqueio.
+
+| Abordagem | Funciona com WDAC? | Custo |
+|-----------|-------------------|-------|
+| Certificado auto-assinado | ❌ Não | Grátis |
+| Certificado Code Signing de CA confiável | ✅ Sim | ~$150–$400/ano |
+| Exceção de política WDAC | ✅ Sim | Requer admin de domínio |
+| Ignorar aviso do Windows (usuário individual) | ⚠️ Parcial | Grátis |
+
+### Workaround para desenvolvimento (Windows)
+
+1. Adicione `C:\msys64\mingw64\bin` ao PATH (necessário para `dlltool.exe`):
+   ```powershell
+   $env:PATH = "C:\msys64\mingw64\bin;" + $env:PATH
+   ```
+2. Execute o script de correção como administrador:
+   ```powershell
+   .\fix-windows-block-full.ps1
+   ```
+3. Depois, `cargo build --release -p pgl-cli` pode gerar o binário.
+4. Para executar o binário, você ainda pode precisar clicar em **"Mais informações" → "Executar assim mesmo"** no aviso do Windows.
+
+Para projetos open source pequenos ou pessoais, **não é obrigatório pagar por um certificado**. O código-fonte está disponível no GitHub e qualquer pessoa pode compilar localmente. Se precisar distribuir binários para usuários não técnicos, considere um gerenciador de pacotes (Scoop, Chocolatey) ou um certificado pago.
+
+---
+
 ## 📄 Licença
 
 **MIT OR Apache-2.0** — veja [LICENSE](LICENSE) para detalhes.
