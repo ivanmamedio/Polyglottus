@@ -30,11 +30,11 @@ use uuid::Uuid;
 
 // AnyFormatReader - tries multiple readers until one succeeds
 struct AnyFormatReader {
-    readers: Vec<Arc<dyn FormatReader>>,
+    readers: Vec<Arc<dyn FormatReader + Send + Sync>>,
 }
 
 impl AnyFormatReader {
-    fn new(readers: Vec<Arc<dyn FormatReader>>) -> Self {
+    fn new(readers: Vec<Arc<dyn FormatReader + Send + Sync>>) -> Self {
         Self { readers }
     }
 }
@@ -514,6 +514,8 @@ async fn main() -> anyhow::Result<()> {
                     "html" => OutputFormat::HTML,
                     "txt" => OutputFormat::TXT,
                     "md" => OutputFormat::MD,
+                    "srt" => OutputFormat::SRT,
+                    "vtt" => OutputFormat::VTT,
                     "pdf" => OutputFormat::PDF,
                     _ => OutputFormat::SameAsSource,
                 },
@@ -547,6 +549,8 @@ async fn main() -> anyhow::Result<()> {
                     "html" => OutputFormat::HTML,
                     "txt" => OutputFormat::TXT,
                     "md" => OutputFormat::MD,
+                    "srt" => OutputFormat::SRT,
+                    "vtt" => OutputFormat::VTT,
                     "pdf" => OutputFormat::PDF,
                     _ => OutputFormat::SameAsSource,
                 },
