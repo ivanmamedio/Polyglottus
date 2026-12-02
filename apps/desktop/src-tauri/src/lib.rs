@@ -4,7 +4,7 @@
 #![warn(missing_docs)]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 
-use pgl_app::{ImportBook, PlanTranslation, ExecuteJob, EventSink, AppEvent, JobTranslationLookup, prelude::FormatRegistry, SecretStore, ProjectRepository, ModelCatalog, HardwareProfile, ModelsError, LangPair, ModelRecommendation, ModelInfo, ExportOptions, OutputFormat};
+use pgl_app::{ImportBook, PlanTranslation, ExecuteJob, EventSink, AppEvent, JobTranslationLookup, prelude::FormatRegistry, SecretStore, ProjectRepository, ModelCatalog, TranslationMemory, HardwareProfile, ModelsError, LangPair, ModelRecommendation, ModelInfo, ExportOptions, OutputFormat};
 use pgl_domain::{Language};
 use pgl_fmt_epub::{EpubReader, EpubWriter};
 use pgl_fmt_ooxml::{DocxReader, DocxWriter, PptxReader, PptxWriter, XlsxReader, XlsxWriter};
@@ -634,6 +634,91 @@ async fn get_settings(state: State<'_, AppState>) -> Result<serde_json::Value, S
 }
 
 // ============================================================================
+// Comandos Tauri - Memória de Tradução (TM)
+// ============================================================================
+
+#[tauri::command]
+async fn tm_lookup(
+    state: State<'_, AppState>,
+    source_text: String,
+    source_lang: String,
+    target_lang: String,
+    context: Option<String>,
+) -> Result<Option<serde_json::Value>, String> {
+    let repo = state.repo.clone();
+    let entry = repo
+        .lookup(
+            &source_text,
+            &pgl_domain::Language::new(&source_lang),
+            &pgl_domain::Language::new(&target_lang),
+            context.as_deref(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(entry.map(|e| serde_json::to_value(&e).unwrap()))
+}
+
+#[tauri::command]
+async fn tm_store(
+    state: State<'_, AppState>,
+    source_text: String,
+    target_text: String,
+    source_lang: String,
+    target_lang: String,
+    context: Option<String>,
+    quality_score: f32,
+) -> Result<(), String> {
+    let repo = state.repo.clone();
+    let entry = pgl_app::TranslationMemoryEntry::new(
+        source_text,
+        target_text,
+        pgl_domain::Language::new(&source_lang),
+        pgl_domain::Language::new(&target_lang),
+        context,
+        quality_score,
+    );
+    repo.store(&entry).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn tm_search(
+    state: State<'_, AppState>,
+    query: String,
+    source_lang: String,
+    target_lang: String,
+    limit: usize,
+) -> Result<Vec<serde_json::Value>, String> {
+    let repo = state.repo.clone();
+    let entries = repo
+        .search(
+            &query,
+            &pgl_domain::Language::new(&source_lang),
+            &pgl_domain::Language::new(&target_lang),
+            limit,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(entries.into_iter().map(|e| serde_json::to_value(&e).unwrap()).collect())
+}
+
+#[tauri::command]
+async fn tm_export_tmx(
+    state: State<'_, AppState>,
+    source_lang: String,
+    target_lang: String,
+) -> Result<String, String> {
+    let repo = state.repo.clone();
+    repo.export_tmx(
+        &pgl_domain::Language::new(&source_lang),
+        &pgl_domain::Language::new(&target_lang),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+// ============================================================================
 // Conversões de tipos
 // ============================================================================
 
@@ -796,6 +881,10 @@ pub fn run() {
             set_api_key,
             remove_api_key,
             get_settings,
+            tm_lookup,
+            tm_store,
+            tm_search,
+            tm_export_tmx,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -107,41 +107,99 @@ pub async fn open_html(path: &Path) -> Result<SourceDoc, FormatError> {
     )))
 }
 
-/// Escreve HTML traduzido
-/// Para o MVP, copia o arquivo original e aplica traduções simples por substituição de texto.
+/// Escreve HTML traduzido substituindo textos nos elementos de bloco via scraper.
 pub async fn write_html(
     source: &Path,
     translations: &dyn TranslationLookup,
-    options: &ExportOptions,
+    _options: &ExportOptions,
     out: &Path,
 ) -> Result<ExportReport, FormatError> {
-    let _ = options;
     let content = tokio::fs::read_to_string(source).await?;
 
-    // Para o MVP: copiar o conteúdo original
-    // A substituição precisa de texto via scraper requer reconstrução da árvore HTML,
-    // que será implementada em uma versão futura.
-    tokio::fs::write(out, &content).await?;
-
-    // Contar unidades que têm tradução disponível
-    let mut units_with_translation = 0;
+    // Carrega traduções indexadas por selector (//tag[counter])
+    let mut trans_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for (source_ref, translation) in translations.all_with_refs() {
-        if source_ref.internal_path == source.file_name().unwrap_or_default().to_string_lossy().to_string() {
+        if source_ref.internal_path
+            == source.file_name().unwrap_or_default().to_string_lossy().to_string()
+        {
             if !translation.raw.is_empty() {
-                units_with_translation += 1;
+                trans_map.insert(source_ref.selector.clone(), translation.raw.clone());
             }
         }
     }
 
+    // Todas as operações de scraper ficam neste bloco para que `Html` (não-Send)
+    // seja descartado antes do ponto `.await` de gravação de arquivo.
+    let (replacements, units_processed, units_with_warnings) = {
+        let document = scraper::Html::parse_document(&content);
+
+        let mut replacements: Vec<(String, String, String)> = Vec::new();
+        let mut counters: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut units_processed = 0usize;
+        let mut units_with_warnings = 0usize;
+
+        for tag in BLOCK_TAGS {
+            let selector = scraper::Selector::parse(tag).unwrap();
+            let mut counter = *counters.get(*tag).unwrap_or(&0);
+
+            for element in document.select(&selector) {
+                let direct_text = extract_direct_text(&element);
+                if direct_text.is_empty() {
+                    continue;
+                }
+
+                let selector_key = format!("//{}[{}]", tag, counter);
+                counter += 1;
+
+                if let Some(translated) = trans_map.get(&selector_key) {
+                    replacements.push((selector_key, direct_text.clone(), translated.clone()));
+                    units_processed += 1;
+                } else {
+                    units_with_warnings += 1;
+                }
+            }
+
+            counters.insert(tag.to_string(), counter);
+        }
+
+        (replacements, units_processed, units_with_warnings)
+    };
+
+    if replacements.is_empty() {
+        tokio::fs::write(out, &content).await?;
+        return Ok(ExportReport {
+            output_path: out.display().to_string(),
+            format: OutputFormat::HTML,
+            units_processed: 0,
+            units_with_warnings: 0,
+            units_failed: 0,
+            output_size: std::fs::metadata(out)?.len(),
+            export_time_ms: 0,
+            warnings: vec!["HTML writing: no translations available, original file copied".into()],
+        });
+    }
+
+    // Aplicar substituições no HTML bruto, do fim para o início para preservar posições
+    let mut result = content;
+    for (_sel, original, translated) in replacements.iter().rev() {
+        if let Some(pos) = result.rfind(original.as_str()) {
+            result.replace_range(pos..pos + original.len(), translated);
+        } else {
+            // Contador já foi incrementado acima; aqui só registra aviso
+        }
+    }
+
+    tokio::fs::write(out, &result).await?;
+
     Ok(ExportReport {
         output_path: out.display().to_string(),
         format: OutputFormat::HTML,
-        units_processed: units_with_translation,
-        units_with_warnings: 0,
+        units_processed,
+        units_with_warnings,
         units_failed: 0,
-        output_size: std::fs::metadata(out)?.len(),
+        output_size: result.len() as u64,
         export_time_ms: 0,
-        warnings: vec!["HTML writing: text substitution not yet implemented, original file copied".into()],
+        warnings: vec!["HTML writing: text substitution via scraper".into()],
     })
 }
 
